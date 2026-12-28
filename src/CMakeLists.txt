@@ -29,7 +29,10 @@ add_library(sofa-buffers::corelib ALIAS sofabuffers)
 target_include_directories(sofabuffers PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-target_compile_options(sofabuffers PRIVATE -Wall -Wextra -Wpedantic -Werror -Wno-error=cpp)
+target_compile_options(sofabuffers PRIVATE -Wall -Wextra -Wpedantic)
+if(SOFAB_WERROR)
+    target_compile_options(sofabuffers PRIVATE -Werror -Wno-error=cpp)
+endif()
 
 # --- optional feature toggles ---
 # Each option drops a slice of the wire format to shrink the build. The matching

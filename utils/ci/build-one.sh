@@ -53,7 +53,8 @@ fi
 target="${SOFAB_BUILD_TARGET:-$(sofab_config_target "$config" "$kind")}"
 
 echo "::group::configure and build ($config)"
-cmake -S . -B "$dir" "${EXTRA[@]}" "${CFG[@]}"
+# Some targets build without the tests, which would otherwise drop -Werror.
+cmake -S . -B "$dir" -DSOFAB_WERROR=ON "${EXTRA[@]}" "${CFG[@]}"
 cmake --build "$dir" --target "$target" --parallel "$(nproc)"
 echo "::endgroup::"
 
