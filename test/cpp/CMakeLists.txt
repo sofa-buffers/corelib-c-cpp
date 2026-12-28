@@ -38,7 +38,7 @@ add_executable(sofabpptest
 
 target_include_directories(sofabpptest PRIVATE ../shared)
 target_compile_definitions(sofabpptest PRIVATE
-    SOFAB_TEST_VECTORS_PATH="${CMAKE_SOURCE_DIR}/assets/test_vectors.json"
+    SOFAB_TEST_VECTORS_PATH="${PROJECT_SOURCE_DIR}/assets/test_vectors.json"
 )
 
 target_compile_options(sofabpptest

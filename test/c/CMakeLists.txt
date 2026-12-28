@@ -60,7 +60,7 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Generic")
     target_include_directories(sofabtest PRIVATE ../shared)
     target_compile_definitions(sofabtest PRIVATE
         SOFAB_TEST_VECTORS=1
-        SOFAB_TEST_VECTORS_PATH="${CMAKE_SOURCE_DIR}/assets/test_vectors.json"
+        SOFAB_TEST_VECTORS_PATH="${PROJECT_SOURCE_DIR}/assets/test_vectors.json"
     )
 endif()
 
@@ -116,7 +116,7 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Generic")
     )
     target_include_directories(sofab_vectortest PRIVATE ../shared)
     target_compile_definitions(sofab_vectortest PRIVATE
-        SOFAB_TEST_VECTORS_PATH="${CMAKE_SOURCE_DIR}/assets/test_vectors.json"
+        SOFAB_TEST_VECTORS_PATH="${PROJECT_SOURCE_DIR}/assets/test_vectors.json"
     )
     target_link_libraries(sofab_vectortest sofabuffers)
     add_test(NAME test_vectors_c COMMAND sofab_vectortest)
@@ -147,15 +147,15 @@ if(NOT SOFAB_SKIP_MAX_ONLY_TESTS
    AND NOT SOFAB_DISABLE_ARRAY_SUPPORT)
     add_executable(sofabtest_limits
         test_limits.c
-        ${CMAKE_SOURCE_DIR}/src/istream.c
-        ${CMAKE_SOURCE_DIR}/src/ostream.c
-        ${CMAKE_SOURCE_DIR}/src/utf8.c
+        ${PROJECT_SOURCE_DIR}/src/istream.c
+        ${PROJECT_SOURCE_DIR}/src/ostream.c
+        ${PROJECT_SOURCE_DIR}/src/utf8.c
     )
     target_compile_options(sofabtest_limits
         PRIVATE -Wall -Wextra -Wpedantic -Werror -Wno-error=cpp
     )
     target_include_directories(sofabtest_limits
-        PRIVATE ${CMAKE_SOURCE_DIR}/src/include)
+        PRIVATE ${PROJECT_SOURCE_DIR}/src/include)
     # Inherit whatever feature configuration the library was configured with, so
     # this suite tracks the surrounding build (notably SOFAB_ENABLE_STRICT_UTF8 in
     # the full-strict configuration) and differs from it in the ceilings alone.

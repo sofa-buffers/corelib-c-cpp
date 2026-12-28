@@ -4,7 +4,21 @@ cmake_minimum_required(VERSION 3.10)
 # "Version consistency" workflow. Keep VERSION on its own line for that check.
 project(sofabuffers
     VERSION 0.12.0
-    LANGUAGES C CXX)
+    LANGUAGES C)
+
+# Tests and benchmarks are for working on this corelib. A project that embeds it
+# (add_subdirectory / FetchContent) gets the library alone: no third-party
+# downloads, and no C++ compiler requirement for a C project.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(SOFAB_TOP_LEVEL ON)
+else()
+    set(SOFAB_TOP_LEVEL OFF)
+endif()
+option(SOFAB_BUILD_TESTS "Build the C/C++ test suites" ${SOFAB_TOP_LEVEL})
+option(SOFAB_ENABLE_BENCH "Build the throughput benchmarks (bench_c / bench_cpp)" ${SOFAB_TOP_LEVEL})
+if(SOFAB_BUILD_TESTS OR SOFAB_ENABLE_BENCH)
+    enable_language(CXX)
+endif()
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -39,8 +53,11 @@ else()
         # Catch2-based C++ tests re-enable exceptions via -fexceptions in their
         # own CMakeLists (Catch2 builds fine with RTTI off, so -fno-rtti is left
         # inherited there).
-        add_compile_options(-Os -fno-asynchronous-unwind-tables -fno-exceptions
-            $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+        add_compile_options(-Os -fno-asynchronous-unwind-tables -fno-exceptions)
+        # CMake 3.10 rejects the CXX genex in a project that has no C++.
+        if(CMAKE_CXX_COMPILER_LOADED)
+            add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+        endif()
     endif()
 endif()
 
@@ -93,7 +110,10 @@ option(SOFAB_ENABLE_LTO "Build with LTO and strict aliasing across the C/C++ bou
 # library still configures cleanly when built as a Conan package.
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-ffunction-sections -fdata-sections)
-    add_link_options(-Wl,--gc-sections -Wl,-Map=mapfile.map)
+    # add_link_options needs CMake 3.13; it only affects executables built here.
+    if(NOT CMAKE_VERSION VERSION_LESS 3.13)
+        add_link_options(-Wl,--gc-sections -Wl,-Map=mapfile.map)
+    endif()
 
     # AVR is the tightest target in the footprint tables, and the one place
     # where a further -Os knob still pays: -mcall-prologues replaces each
@@ -163,7 +183,6 @@ add_subdirectory(src)
 # The test suites pull in Unity/Catch2 via FetchContent, so package builds
 # (Conan) turn them off with -DSOFAB_BUILD_TESTS=OFF to keep the build
 # dependency-free.
-option(SOFAB_BUILD_TESTS "Build the C/C++ test suites" ON)
 if(SOFAB_BUILD_TESTS)
     # --- enable cmake testing ---
     enable_testing()
@@ -202,7 +221,6 @@ if(SOFAB_BUILD_TESTS)
 endif()
 
 # --- build throughput benchmarks ---
-option(SOFAB_ENABLE_BENCH "Build the throughput benchmarks (bench_c / bench_cpp)" ON)
 if(SOFAB_ENABLE_BENCH)
     add_subdirectory(bench)
 endif()
@@ -231,7 +249,7 @@ if(SOFAB_ENABLE_DOXYGEN)
 
     add_custom_target(doc
         COMMAND ${CMAKE_COMMAND} -E copy_directory
-            ${CMAKE_SOURCE_DIR}/assets
+            ${PROJECT_SOURCE_DIR}/assets
             ${DOXYGEN_HTML_OUTPUT_DIR}/assets
         COMMAND ${DOXYGEN_EXECUTABLE} ${DOXYGEN_OUT}
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
