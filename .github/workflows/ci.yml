@@ -150,7 +150,8 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=${{ matrix.cc }} \
             -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
-          cmake --build build --parallel "$(nproc)"
+          # Keep going, so that one run lists every new diagnostic.
+          cmake --build build --parallel "$(nproc)" -- --keep-going
           ctest --test-dir build --output-on-failure
 
       - name: Build as a consumer
