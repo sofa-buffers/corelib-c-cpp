@@ -20,6 +20,16 @@ if(SOFAB_BUILD_TESTS OR SOFAB_ENABLE_BENCH)
     enable_language(CXX)
 endif()
 
+# Warnings stay errors while working on this corelib, but a warning added by a
+# newer compiler must not stop a user's build. CI forces it ON where it builds
+# the library without its tests.
+if(SOFAB_TOP_LEVEL AND SOFAB_BUILD_TESTS)
+    set(_sofab_werror ON)
+else()
+    set(_sofab_werror OFF)
+endif()
+option(SOFAB_WERROR "Treat warnings in the library as errors" ${_sofab_werror})
+
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)

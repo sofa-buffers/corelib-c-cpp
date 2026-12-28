@@ -741,6 +741,7 @@ Build-shaping options; the wire-feature switches are listed under
 | `SOFAB_ENABLE_CPP` | `ON` | Build the C++ tests |
 | `SOFAB_ENABLE_CPP_SMOKE` | `OFF` | Build the Catch2-free C++ wrapper smoke test (for reduced configs) |
 | `SOFAB_ENABLE_BENCH` | `ON`, `OFF` when embedded | Build the benchmarks (`bench_c`/`bench_cpp`, `perf_c`/`perf_cpp`) |
+| `SOFAB_WERROR` | `ON` when building the tests | Treat warnings in the library as errors; `OFF` for consumers, so a newer compiler cannot break their build |
 | `SOFAB_ENABLE_COVERAGE` | `OFF` | Enable code coverage instrumentation (`-O0 -g --coverage`) |
 | `SOFAB_ENABLE_FUZZ` | `OFF` | Enable fuzzing instrumentation (sanitizers) |
 | `SOFAB_ENABLE_LTO` | `OFF` | Build with LTO and strict aliasing (`-O3 -flto -fstrict-aliasing`) across the C/C++ boundary — the one configuration where a compiler sees a C++ type and the C code reading it together. CI runs it on x86_64 for both GCC and Clang; no sanitizer covers this, as UBSan does not model strict aliasing |
