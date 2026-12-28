@@ -59,9 +59,8 @@ struct AllocCounter
 {
     static inline bool   armed = false;
     static inline size_t allocs = 0;
-    static inline size_t bytes = 0;
 
-    AllocCounter() noexcept  { allocs = 0; bytes = 0; armed = true; }
+    AllocCounter() noexcept  { allocs = 0; armed = true; }
     ~AllocCounter() noexcept { armed = false; }
 };
 
@@ -72,7 +71,6 @@ void *operator new(std::size_t n)
     if (AllocCounter::armed)
     {
         AllocCounter::allocs++;
-        AllocCounter::bytes += n;
     }
     void *p = std::malloc(n ? n : 1);
     if (!p) throw std::bad_alloc{};
