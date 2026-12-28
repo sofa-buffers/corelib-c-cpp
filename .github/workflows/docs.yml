@@ -22,6 +22,7 @@ jobs:
   # The values are roughly 4x the job's observed runtime, so a slow runner still
   # passes and only a genuine wedge is cut off.
   build-documentation:
+    name: Build
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -60,6 +61,7 @@ jobs:
   # family does the same. The guard below stays so a manual/other-event run
   # cannot overwrite the live site.
   deploy:
+    name: Deploy
     needs: build-documentation
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
