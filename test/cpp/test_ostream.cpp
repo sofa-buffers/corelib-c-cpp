@@ -125,7 +125,7 @@ TEST_CASE("OStream: init object buffer with offset")
 TEST_CASE("OStream: init external buffer")
 {
     const size_t buflen = 16;
-    auto buffer = std::make_shared<uint8_t[]>(buflen);
+    auto buffer = std::shared_ptr<uint8_t[]>(new uint8_t[buflen]());
     sofab::OStream ostream{buffer, buflen};
 
     REQUIRE(ostream.bytesUsed() == 0);
@@ -136,7 +136,7 @@ TEST_CASE("OStream: init external buffer")
 TEST_CASE("OStream: init external buffer with offset")
 {
     const size_t buflen = 16;
-    auto buffer = std::make_shared<uint8_t[]>(buflen);
+    auto buffer = std::shared_ptr<uint8_t[]>(new uint8_t[buflen]());
     sofab::OStream ostream{buffer, buflen, 4};
 
     REQUIRE(ostream.bytesUsed() == 4);
@@ -152,7 +152,7 @@ TEST_CASE("OStream: serialize chunks from external buffer")
     std::vector<std::shared_ptr<uint8_t[]>> chunks;
 
     const size_t buflen = 8;
-    auto buffer = std::make_shared<uint8_t[]>(buflen);
+    auto buffer = std::shared_ptr<uint8_t[]>(new uint8_t[buflen]());
 
     sofab::OStream ostream{
         [&](std::span<const uint8_t> data)
@@ -162,7 +162,7 @@ TEST_CASE("OStream: serialize chunks from external buffer")
             chunks.push_back(ostream.getBuffer());
 
             // allocate new buffer
-            buffer = std::make_shared<uint8_t[]>(buflen);
+            buffer = std::shared_ptr<uint8_t[]>(new uint8_t[buflen]());
             ostream.setBuffer(buffer, buflen);
         },
         buffer, buflen

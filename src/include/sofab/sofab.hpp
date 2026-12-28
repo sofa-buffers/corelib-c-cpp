@@ -482,6 +482,23 @@ namespace sofab
         }
 #endif
 
+        /* Without these two, comparing two FixedStrings is ambiguous on Clang 14
+         * and 15: either side could convert to the string_view of the other's
+         * operator. */
+        /*! @brief Equality with another FixedString, of any capacity. */
+        template <std::size_t M>
+        bool operator==(const FixedString<M> &rhs) const noexcept
+        {
+            return view() == rhs.view();
+        }
+
+        /*! @brief Inequality with another FixedString, of any capacity. */
+        template <std::size_t M>
+        bool operator!=(const FixedString<M> &rhs) const noexcept
+        {
+            return view() != rhs.view();
+        }
+
         /*! @brief Equality against any string view-like operand. */
         bool operator==(std::string_view rhs) const noexcept
         {
@@ -1639,7 +1656,8 @@ namespace sofab
          */
         OStream(size_t buflen, size_t offset = 0) noexcept
         {
-            bufferOwner_ = std::make_shared<uint8_t[]>(buflen);
+            /* Not make_shared<T[]>, which GCC 11's library lacks. */
+            bufferOwner_.reset(new uint8_t[buflen]());
             buffer_ = bufferOwner_.get();
             sofab_ostream_init(&ctx_, buffer_, buflen, offset, nullptr, nullptr);
         }

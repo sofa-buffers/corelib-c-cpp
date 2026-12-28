@@ -45,6 +45,13 @@ target_compile_options(sofabpptest
     PRIVATE -Wall -Wextra -Wpedantic -Werror -Wno-error=cpp
 )
 
+# test_allocation.cpp replaces operator new/delete with a counting malloc/free
+# pair, which GCC mistakes for a mismatch.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_source_files_properties(test_allocation.cpp PROPERTIES
+        COMPILE_OPTIONS -Wno-mismatched-new-delete)
+endif()
+
 # --- link libraries ---
 target_link_libraries(sofabpptest
     sofabuffers

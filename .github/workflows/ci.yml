@@ -157,6 +157,37 @@ jobs:
       - name: Build as a consumer
         run: CC=${{ matrix.cc }} CXX=${{ matrix.cxx }} test/consumer/run.sh
 
+  # The oldest GCC and Clang the README promises: Ubuntu 22.04 ships exactly
+  # those two.
+  oldest-compilers:
+    name: oldest compilers (${{ matrix.cxx }})
+    needs: [gate]
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cc: gcc-11, cxx: g++-11 }
+          - { cc: clang-14, cxx: clang++-14 }
+    steps:
+      - name: Install the toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git cmake make g++-11 clang-14 python3
+
+      - uses: actions/checkout@v7
+
+      - name: Build and test
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=${{ matrix.cc }} \
+            -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          cmake --build build --parallel "$(nproc)" -- --keep-going
+          ctest --test-dir build --output-on-failure
+
   # ------------------------------------------------------------- the fan-out
   # One call site, one reusable workflow, ten targets. Twelve separate `uses:`
   # entries would also work and would sit near the 20-calls-per-run ceiling;

@@ -2,5 +2,18 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "github>sofa-buffers/.github//renovate/corelib"
+  ],
+  "packageRules": [
+    {
+      "description": "The floor-compiler job runs on the oldest compilers the README promises, on purpose.",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "ubuntu"
+      ],
+      "matchCurrentValue": "22.04",
+      "enabled": false
+    }
   ]
 }
