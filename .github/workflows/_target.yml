@@ -68,7 +68,9 @@ on:
 jobs:
   build:
     name: ${{ matrix.variant.label || inputs.name }}
-    runs-on: ubuntu-latest
+    # Ubuntu 26.04 has neither qemu-user-static nor the MIPS cross compiler, so
+    # the emulated targets stay on 24.04.
+    runs-on: ${{ contains(inputs.packages, 'qemu-user-static') && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     strategy:
       # One red variant must not hide the others: this is a matrix over

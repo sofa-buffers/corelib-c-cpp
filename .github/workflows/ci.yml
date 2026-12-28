@@ -492,7 +492,8 @@ jobs:
   # passes and only a genuine wedge is cut off.
   vectors:
     needs: [gate]
-    runs-on: ubuntu-latest
+    # The powerpc-be leg needs qemu-user-static, which Ubuntu 26.04 dropped.
+    runs-on: ${{ matrix.arch == 'x86_64' && 'ubuntu-latest' || 'ubuntu-24.04' }}
     timeout-minutes: 15
     name: ${{ matrix.arch }}
 
@@ -707,7 +708,8 @@ jobs:
   # --- configs the wrapper supports gracefully: build + run the smoke ---
   graceful:
     needs: [gate]
-    runs-on: ubuntu-latest
+    # The powerpc-be leg needs qemu-user-static, which Ubuntu 26.04 dropped.
+    runs-on: ${{ matrix.arch == 'x86_64' && 'ubuntu-latest' || 'ubuntu-24.04' }}
     timeout-minutes: 15
     name: graceful (${{ matrix.arch }})
 
