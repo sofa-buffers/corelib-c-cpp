@@ -95,7 +95,7 @@ endif()
 
 # --- link-time optimization ---
 # Off by default; CI turns it on for one host leg per compiler (see the
-# "x86_64 (GCC, LTO)" / "x86_64 (Clang, LTO)" entries in .github/workflows/ci.yml).
+# "x86_64, GCC LTO" / "x86_64, Clang LTO" entries in .github/workflows/ci.yml).
 #
 # Why this exists at all: the C core and the C++ wrapper are separate
 # translation units, so ordinarily no compiler sees a C++ type and the C code

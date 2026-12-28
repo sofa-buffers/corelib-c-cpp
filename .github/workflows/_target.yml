@@ -9,7 +9,7 @@
 # What differs per target arrives as inputs; what differs per *variant* of a
 # target (an MCU core, a RISC-V ISA string) travels inside `variants`, because
 # the caller cannot interpolate the callee's matrix into a `with:` value.
-name: target
+name: Target
 
 on:
   workflow_call:
