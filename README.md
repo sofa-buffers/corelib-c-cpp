@@ -30,8 +30,9 @@ pure-C++20 port [`corelib-cpp`](https://github.com/sofa-buffers/corelib-cpp) and
 ### Requirements
 
 - A **C99** and/or **C++20** compiler — GCC or Clang.
-- [CMake](https://cmake.org/) **3.10**+ for tests, benchmarks and docs. The
-  corelib itself is a handful of `.c` files and headers; drop it into any build.
+- [CMake](https://cmake.org/) **3.10**+ to build or embed the library; the test
+  suites need **3.16**+. The corelib itself is a handful of `.c` files and
+  headers; drop it into any build.
 
 ### Dependencies
 
@@ -79,6 +80,8 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(sofa-buffers-corelib-c-cpp)
 target_link_libraries(my_app PRIVATE sofa-buffers::corelib)
+# Only for the C++ wrapper (<sofab/sofab.hpp>); needs CMake 3.12:
+target_compile_features(my_app PRIVATE cxx_std_20)
 ```
 
 **Conan** (installed package, then in CMake):
@@ -734,10 +737,10 @@ Build-shaping options; the wire-feature switches are listed under
 
 | Option | Default | Description |
 | - | - | - |
-| `SOFAB_BUILD_TESTS` | `ON` | Build the C/C++ test suites (off for a package build — it skips the Unity/Catch2 `FetchContent`) |
+| `SOFAB_BUILD_TESTS` | `ON`, `OFF` when embedded | Build the C/C++ test suites (off for a package build — it skips the Unity/Catch2 `FetchContent`) |
 | `SOFAB_ENABLE_CPP` | `ON` | Build the C++ tests |
 | `SOFAB_ENABLE_CPP_SMOKE` | `OFF` | Build the Catch2-free C++ wrapper smoke test (for reduced configs) |
-| `SOFAB_ENABLE_BENCH` | `ON` | Build the benchmarks (`bench_c`/`bench_cpp`, `perf_c`/`perf_cpp`) |
+| `SOFAB_ENABLE_BENCH` | `ON`, `OFF` when embedded | Build the benchmarks (`bench_c`/`bench_cpp`, `perf_c`/`perf_cpp`) |
 | `SOFAB_ENABLE_COVERAGE` | `OFF` | Enable code coverage instrumentation (`-O0 -g --coverage`) |
 | `SOFAB_ENABLE_FUZZ` | `OFF` | Enable fuzzing instrumentation (sanitizers) |
 | `SOFAB_ENABLE_LTO` | `OFF` | Build with LTO and strict aliasing (`-O3 -flto -fstrict-aliasing`) across the C/C++ boundary — the one configuration where a compiler sees a C++ type and the C code reading it together. CI runs it on x86_64 for both GCC and Clang; no sanitizer covers this, as UBSan does not model strict aliasing |

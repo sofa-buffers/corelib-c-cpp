@@ -89,6 +89,35 @@ jobs:
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DSOFAB_ENABLE_FUZZ=ON
           cmake --build build/fuzz --parallel "$(nproc)"
 
+  # The library as a user builds it: embedded in their project or installed.
+  # CMake 3.10.3 is the floor the README promises; "latest" is whatever is
+  # current, so a new CMake release that breaks consumers shows up here.
+  consumer:
+    name: consumer (CMake ${{ matrix.cmake }})
+    needs: [gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cmake: ['3.10.3', 'latest']
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install CMake ${{ matrix.cmake }}
+        run: |
+          if [ "${{ matrix.cmake }}" = latest ]; then
+            python3 -m venv "$RUNNER_TEMP/cmake"
+            "$RUNNER_TEMP/cmake/bin/pip" install --quiet cmake
+          else
+            mkdir -p "$RUNNER_TEMP/cmake"
+            curl -fsSL "https://github.com/Kitware/CMake/releases/download/v${{ matrix.cmake }}/cmake-${{ matrix.cmake }}-Linux-x86_64.tar.gz" \
+              | tar -xz --strip-components=1 -C "$RUNNER_TEMP/cmake"
+          fi
+
+      - name: Build as a consumer
+        run: test/consumer/run.sh "$RUNNER_TEMP/cmake/bin/cmake"
+
   # ------------------------------------------------------------- the fan-out
   # One call site, one reusable workflow, ten targets. Twelve separate `uses:`
   # entries would also work and would sit near the 20-calls-per-run ceiling;

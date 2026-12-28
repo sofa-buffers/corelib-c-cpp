@@ -19,7 +19,7 @@ target_link_libraries(sofab_gen_vectors sofabuffers)
 
 # Regenerate the committed JSON in the source tree.
 add_custom_target(generate-vectors
-    COMMAND $<TARGET_FILE:sofab_gen_vectors> > ${CMAKE_SOURCE_DIR}/assets/test_vectors.json
+    COMMAND $<TARGET_FILE:sofab_gen_vectors> > ${PROJECT_SOURCE_DIR}/assets/test_vectors.json
     DEPENDS sofab_gen_vectors
     COMMENT "Generating assets/test_vectors.json"
     VERBATIM

@@ -6,19 +6,19 @@
 # (-Os) library that the rest of the project links against.
 
 set(SOFAB_BENCH_CORELIB
-    ${CMAKE_SOURCE_DIR}/src/ostream.c
-    ${CMAKE_SOURCE_DIR}/src/istream.c
-    ${CMAKE_SOURCE_DIR}/src/utf8.c
+    ${PROJECT_SOURCE_DIR}/src/ostream.c
+    ${PROJECT_SOURCE_DIR}/src/istream.c
+    ${PROJECT_SOURCE_DIR}/src/utf8.c
 )
 
 # --- C benchmark ---
 add_executable(bench_c c/bench.c ${SOFAB_BENCH_CORELIB})
-target_include_directories(bench_c PRIVATE ${CMAKE_SOURCE_DIR}/src/include)
+target_include_directories(bench_c PRIVATE ${PROJECT_SOURCE_DIR}/src/include)
 target_compile_options(bench_c PRIVATE -O3 -g -DNDEBUG -Wall -Wextra)
 
 # --- C++ benchmark ---
 add_executable(bench_cpp cpp/bench.cpp ${SOFAB_BENCH_CORELIB})
-target_include_directories(bench_cpp PRIVATE ${CMAKE_SOURCE_DIR}/src/include)
+target_include_directories(bench_cpp PRIVATE ${PROJECT_SOURCE_DIR}/src/include)
 target_compile_options(bench_cpp PRIVATE -O3 -g -DNDEBUG -Wall -Wextra)
 
 # ----------------------------------------------------------------------------
@@ -30,12 +30,12 @@ target_compile_options(bench_cpp PRIVATE -O3 -g -DNDEBUG -Wall -Wextra)
 
 # --- C per-op benchmark ---
 add_executable(perf_c c/perf.c ${SOFAB_BENCH_CORELIB})
-target_include_directories(perf_c PRIVATE ${CMAKE_SOURCE_DIR}/src/include)
+target_include_directories(perf_c PRIVATE ${PROJECT_SOURCE_DIR}/src/include)
 target_compile_options(perf_c PRIVATE -O3 -g -DNDEBUG -Wall -Wextra)
 
 # --- C++ per-op benchmark ---
 add_executable(perf_cpp cpp/perf.cpp ${SOFAB_BENCH_CORELIB})
-target_include_directories(perf_cpp PRIVATE ${CMAKE_SOURCE_DIR}/src/include)
+target_include_directories(perf_cpp PRIVATE ${PROJECT_SOURCE_DIR}/src/include)
 target_compile_options(perf_cpp PRIVATE -O3 -g -DNDEBUG -Wall -Wextra)
 
 # --- convenience target: build + run the timed (CPU-time MB/s) benchmarks ---
