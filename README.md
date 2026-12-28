@@ -29,7 +29,8 @@ pure-C++20 port [`corelib-cpp`](https://github.com/sofa-buffers/corelib-cpp) and
 
 ### Requirements
 
-- A **C99** and/or **C++20** compiler — GCC or Clang.
+- A **C99** and/or **C++20** compiler — GCC or Clang; for the C++ wrapper GCC 11+
+  or Clang 14+.
 - [CMake](https://cmake.org/) **3.10**+ to build or embed the library; the test
   suites need **3.16**+. The corelib itself is a handful of `.c` files and
   headers; drop it into any build.
@@ -50,6 +51,7 @@ targets run under [QEMU](https://www.qemu.org/) user-mode emulation):
 | Target | Toolchain | Runs |
 | - | - | - |
 | x86_64 (little endian) | GCC and Clang | build + full test suite |
+| x86_64 (little endian) | GCC 11 and Clang 14; newest GCC and Clang | build + full test suite |
 | AArch64 | GCC | build + test suite under QEMU |
 | MIPS (big endian) | GCC | build + test suite under QEMU |
 | PowerPC (big endian) | GCC | build + test suite under QEMU |
