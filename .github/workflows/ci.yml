@@ -1,6 +1,11 @@
 name: CI
 
 on:
+  # A new compiler, runtime or runner image can break this library without a
+  # commit here, so the whole pipeline also runs every Monday.
+  schedule:
+    - cron: "10 2 * * 1"
+  workflow_dispatch:
   push:
     branches: [ main ]
   pull_request:
@@ -118,6 +123,39 @@ jobs:
       - name: Build as a consumer
         run: test/consumer/run.sh "$RUNNER_TEMP/cmake/bin/cmake"
 
+  # The distribution compilers above lag behind; Arch ships the current GCC,
+  # Clang and CMake releases.
+  newest-compilers:
+    name: newest compilers (${{ matrix.cc }})
+    needs: [gate]
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cc: gcc, cxx: g++ }
+          - { cc: clang, cxx: clang++ }
+    steps:
+      - name: Install the toolchain
+        run: pacman -Syu --noconfirm --needed gcc clang cmake make git python diffutils
+
+      - uses: actions/checkout@v7
+
+      - name: Build and test
+        run: |
+          ${{ matrix.cxx }} --version
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=${{ matrix.cc }} \
+            -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          cmake --build build --parallel "$(nproc)"
+          ctest --test-dir build --output-on-failure
+
+      - name: Build as a consumer
+        run: CC=${{ matrix.cc }} CXX=${{ matrix.cxx }} test/consumer/run.sh
+
   # ------------------------------------------------------------- the fan-out
   # One call site, one reusable workflow, ten targets. Twelve separate `uses:`
   # entries would also work and would sit near the 20-calls-per-run ceiling;
@@ -205,8 +243,8 @@ jobs:
               -DSOFAB_ENABLE_LTO=ON
 
           - name: aarch64
-            # qemu-user-static: this target's tests run under emulation.
-            packages: gcc-aarch64-linux-gnu g++-aarch64-linux-gnu cmake make qemu-user-static
+            # qemu-user-binfmt: this target's tests run under emulation.
+            packages: gcc-aarch64-linux-gnu g++-aarch64-linux-gnu cmake make qemu-user-binfmt
             kind: hosted
             tests: true
             cxx: true
@@ -221,7 +259,7 @@ jobs:
               -DCMAKE_EXE_LINKER_FLAGS=-static
 
           - name: mips
-            # qemu-user-static: this target's tests run under emulation.
+            # Emulated tests. Ubuntu 26.04 has no MIPS cross compiler; see _target.yml.
             packages: gcc-mips-linux-gnu g++-mips-linux-gnu cmake make qemu-user-static
             kind: hosted
             tests: true
@@ -237,8 +275,8 @@ jobs:
               -DCMAKE_EXE_LINKER_FLAGS=-static
 
           - name: powerpc
-            # qemu-user-static: this target's tests run under emulation.
-            packages: gcc-powerpc-linux-gnu g++-powerpc-linux-gnu cmake make qemu-user-static
+            # qemu-user-binfmt: this target's tests run under emulation.
+            packages: gcc-powerpc-linux-gnu g++-powerpc-linux-gnu cmake make qemu-user-binfmt
             kind: hosted
             tests: true
             cxx: true
@@ -253,8 +291,8 @@ jobs:
               -DCMAKE_EXE_LINKER_FLAGS=-static
 
           - name: riscv64
-            # qemu-user-static: this target's tests run under emulation.
-            packages: gcc-riscv64-linux-gnu g++-riscv64-linux-gnu cmake make qemu-user-static
+            # qemu-user-binfmt: this target's tests run under emulation.
+            packages: gcc-riscv64-linux-gnu g++-riscv64-linux-gnu cmake make qemu-user-binfmt
             kind: hosted
             tests: true
             cxx: true
@@ -492,8 +530,7 @@ jobs:
   # passes and only a genuine wedge is cut off.
   vectors:
     needs: [gate]
-    # The powerpc-be leg needs qemu-user-static, which Ubuntu 26.04 dropped.
-    runs-on: ${{ matrix.arch == 'x86_64' && 'ubuntu-latest' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     name: ${{ matrix.arch }}
 
@@ -529,7 +566,7 @@ jobs:
           for i in 1 2 3; do
             sudo apt-get update \
               && sudo apt-get install -y --no-install-recommends \
-                   gcc-powerpc-linux-gnu libc6-dev-powerpc-cross cmake make qemu-user-static \
+                   gcc-powerpc-linux-gnu libc6-dev-powerpc-cross cmake make qemu-user \
               && exit 0
             echo "::warning::apt attempt $i failed, retrying in 15s"
             sleep 15
@@ -543,7 +580,7 @@ jobs:
             echo "CM_ARGS=-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=powerpc \
               -DCMAKE_C_COMPILER=powerpc-linux-gnu-gcc -DCMAKE_BUILD_TYPE=Release \
               -DSOFAB_ENABLE_CPP=OFF -DSOFAB_ENABLE_BENCH=OFF -DCMAKE_EXE_LINKER_FLAGS=-static" >> "$GITHUB_ENV"
-            echo "RUN=qemu-ppc-static" >> "$GITHUB_ENV"
+            echo "RUN=qemu-ppc" >> "$GITHUB_ENV"
           else
             echo "CM_ARGS=-DCMAKE_BUILD_TYPE=Debug -DSOFAB_ENABLE_CPP=OFF -DSOFAB_ENABLE_BENCH=OFF" >> "$GITHUB_ENV"
             echo "RUN=" >> "$GITHUB_ENV"
@@ -708,8 +745,7 @@ jobs:
   # --- configs the wrapper supports gracefully: build + run the smoke ---
   graceful:
     needs: [gate]
-    # The powerpc-be leg needs qemu-user-static, which Ubuntu 26.04 dropped.
-    runs-on: ${{ matrix.arch == 'x86_64' && 'ubuntu-latest' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     name: graceful (${{ matrix.arch }})
 
@@ -740,7 +776,7 @@ jobs:
         run: |
           for i in 1 2 3; do
             sudo apt-get update \
-              && sudo apt-get install -y --no-install-recommends g++-powerpc-linux-gnu cmake make qemu-user-static \
+              && sudo apt-get install -y --no-install-recommends g++-powerpc-linux-gnu cmake make qemu-user \
               && exit 0
             echo "::warning::apt attempt $i failed, retrying in 15s"
             sleep 15
@@ -755,7 +791,7 @@ jobs:
               -DCMAKE_C_COMPILER=powerpc-linux-gnu-gcc -DCMAKE_CXX_COMPILER=powerpc-linux-gnu-g++ \
               -DCMAKE_BUILD_TYPE=Release -DSOFAB_ENABLE_CPP=OFF -DSOFAB_ENABLE_BENCH=OFF \
               -DSOFAB_ENABLE_CPP_SMOKE=ON -DCMAKE_EXE_LINKER_FLAGS=-static" >> "$GITHUB_ENV"
-            echo "RUN=qemu-ppc-static" >> "$GITHUB_ENV"
+            echo "RUN=qemu-ppc" >> "$GITHUB_ENV"
           else
             echo "CM_ARGS=-DCMAKE_BUILD_TYPE=Debug -DSOFAB_ENABLE_CPP=OFF -DSOFAB_ENABLE_BENCH=OFF \
               -DSOFAB_ENABLE_CPP_SMOKE=ON" >> "$GITHUB_ENV"
