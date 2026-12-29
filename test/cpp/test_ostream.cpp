@@ -1006,6 +1006,59 @@ TEST_CASE("OStream: write span of float")
     REQUIRE(std::memcmp(ostream.data(), expected, used) == 0);
 }
 
+TEST_CASE("OStream: every NaN is written as the canonical one")
+{
+    const auto fp32 = [](uint32_t bits) { float v; std::memcpy(&v, &bits, sizeof v); return v; };
+    const auto fp64 = [](uint64_t bits) { double v; std::memcpy(&v, &bits, sizeof v); return v; };
+
+    SECTION("scalar")
+    {
+        for (uint32_t bits : {0x7FC00000u, 0x7F800001u, 0xFFC00000u, 0xFF812345u})
+        {
+            sofab::OStreamInline<16> ostream;
+            REQUIRE(ostream.write(0, fp32(bits)).code() == sofab::Error::None);
+
+            const uint8_t expected[] = {0x02, 0x20, 0x00, 0x00, 0xC0, 0x7F};
+            REQUIRE(ostream.bytesUsed() == sizeof(expected));
+            REQUIRE(std::memcmp(ostream.data(), expected, sizeof(expected)) == 0);
+        }
+        for (uint64_t bits : {0x7FF8000000000000ull, 0x7FF0000000000001ull,
+                              0x7FF0000100000000ull, 0xFFF8000000000000ull})
+        {
+            sofab::OStreamInline<16> ostream;
+            REQUIRE(ostream.write(0, fp64(bits)).code() == sofab::Error::None);
+
+            const uint8_t expected[] = {0x02, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x7F};
+            REQUIRE(ostream.bytesUsed() == sizeof(expected));
+            REQUIRE(std::memcmp(ostream.data(), expected, sizeof(expected)) == 0);
+        }
+    }
+
+    SECTION("array element, neighbours untouched")
+    {
+        const std::array<float, 4> f32 = {-0.0f, fp32(0xFF800001u),
+            std::numeric_limits<float>::infinity(), std::numeric_limits<float>::denorm_min()};
+        const std::vector<double> f64 = {-0.0, fp64(0xFFF0000000000001ull),
+            std::numeric_limits<double>::max()};
+        sofab::OStreamInline<64> ostream;
+        REQUIRE(ostream.write(0, f32).code() == sofab::Error::None);
+        REQUIRE(ostream.write(1, std::span<const double>{f64}).code() == sofab::Error::None);
+
+        const uint8_t expected[] = {
+            0x05, 0x04, 0x20,
+                0x00, 0x00, 0x00, 0x80,
+                0x00, 0x00, 0xC0, 0x7F,
+                0x00, 0x00, 0x80, 0x7F,
+                0x01, 0x00, 0x00, 0x00,
+            0x0D, 0x03, 0x41,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x7F,
+                0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xEF, 0x7F};
+        REQUIRE(ostream.bytesUsed() == sizeof(expected));
+        REQUIRE(std::memcmp(ostream.data(), expected, sizeof(expected)) == 0);
+    }
+}
+
 TEST_CASE("OStream: write span of double")
 {
     sofab::OStream ostream{64};

@@ -1200,9 +1200,10 @@ namespace sofab
          * (arrays/vectors/spans) of integers, enumerations or floats, and nested
          * @ref OStreamMessage objects. An enumeration element travels as its
          * declared underlying type, so a container of scoped enums needs no
-         * converted copy. Using a type whose capability was compiled out of the
-         * C core is a compile-time error (see the @c SOFAB_DISABLE_* notes at
-         * the top).
+         * converted copy. A float keeps its exact bits, except that every NaN is
+         * written as the canonical one. Using a type whose capability was
+         * compiled out of the C core is a compile-time error (see the
+         * @c SOFAB_DISABLE_* notes at the top).
          *
          * @param id     Field identifier.
          * @param value  Value to encode.

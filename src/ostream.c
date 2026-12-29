@@ -32,6 +32,18 @@
 # define SOFAB_NOINLINE
 #endif
 
+/*!
+ * @brief Host byte order, and which half of an fp64 comes first in memory.
+ */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+# define SOFAB_BIG_ENDIAN
+# define SOFAB_HI 0
+# define SOFAB_LO 1
+#else
+# define SOFAB_HI 1
+# define SOFAB_LO 0
+#endif
+
 /* types **********************************************************************/
 
 /* prototypes *****************************************************************/
@@ -95,11 +107,19 @@ static void _drain (sofab_ostream_t *ctx)
  * If the buffer is full and a flush callback is set, it is invoked and the
  * cursor reset; without a callback a full buffer is an overflow.
  *
+ * Out of line in a size-optimized build while it has two callers (the varint and
+ * the fixlen writer): the compiler would otherwise inline a copy into each. With
+ * one caller left, inlining is the smaller choice and stays the compiler's.
+ *
  * @param ctx   Output stream context.
  * @param byte  Byte to append.
- * @return 0 on success, -1 on overflow (buffer full and no flush callback).
+ * @return SOFAB_RET_OK on success, SOFAB_RET_E_BUFFER_FULL on overflow (buffer
+ *         full and no flush callback).
  */
-static int _push_byte (sofab_ostream_t *ctx, uint8_t byte)
+#if defined(__OPTIMIZE_SIZE__) && !defined(SOFAB_DISABLE_FIXLEN_SUPPORT)
+SOFAB_NOINLINE
+#endif /* defined(__OPTIMIZE_SIZE__) && !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) */
+static sofab_ret_t _push_byte (sofab_ostream_t *ctx, uint8_t byte)
 {
     if (ctx->offset >= ctx->bufend)
     {
@@ -111,7 +131,7 @@ static int _push_byte (sofab_ostream_t *ctx, uint8_t byte)
         else
         {
             // no flush callback, return buffer overflow
-            return -1;
+            return SOFAB_RET_E_BUFFER_FULL;
         }
 
         /* The callback may have installed a buffer that starts out full -- an
@@ -122,13 +142,13 @@ static int _push_byte (sofab_ostream_t *ctx, uint8_t byte)
          * buffer start, which guaranteed room. */
         if (ctx->offset >= ctx->bufend)
         {
-            return -1;
+            return SOFAB_RET_E_BUFFER_FULL;
         }
     }
 
     *ctx->offset++ = byte;
 
-    return 0;
+    return SOFAB_RET_OK;
 }
 
 /*!
@@ -136,24 +156,24 @@ static int _push_byte (sofab_ostream_t *ctx, uint8_t byte)
  *
  * @param ctx    Output stream context.
  * @param value  Unsigned value to encode.
- * @return 0 on success, negative on buffer overflow.
+ * @return SOFAB_RET_OK on success, SOFAB_RET_E_BUFFER_FULL on overflow.
  */
-static int _varint_encode (sofab_ostream_t *ctx, sofab_unsigned_t value)
+static sofab_ret_t _varint_encode (sofab_ostream_t *ctx, sofab_unsigned_t value)
 {
-    int ret = 0;
+    sofab_ret_t ret;
 
     do
     {
         uint8_t b = value & 0x7F;
         value >>= 7;
         if (value) b |= 0x80;
-        if ((ret = _push_byte(ctx, b)) != 0)
+        if ((ret = _push_byte(ctx, b)) != SOFAB_RET_OK)
         {
             return ret;
         }
     } while (value != 0);
 
-    return 0;
+    return SOFAB_RET_OK;
 }
 
 /*!
@@ -202,10 +222,9 @@ static sofab_ret_t _commit_pending (sofab_ostream_t *ctx)
 
     for (; i < n; i++)
     {
-        if (_varint_encode(ctx, _type_encode(ctx->pending[i],
-                                            SOFAB_TYPE_SEQUENCE_START)) < 0)
+        if ((ret = _varint_encode(ctx, _type_encode(ctx->pending[i],
+                                                   SOFAB_TYPE_SEQUENCE_START))) != SOFAB_RET_OK)
         {
-            ret = SOFAB_RET_E_BUFFER_FULL;
             break;
         }
     }
@@ -255,12 +274,7 @@ static sofab_ret_t _write_id_type (sofab_ostream_t *ctx, sofab_id_t id, sofab_ty
     }
 #endif /* SEQUENCE && LAZY_SEQ */
 
-    if (_varint_encode(ctx, _type_encode(id, type)) < 0)
-    {
-        return SOFAB_RET_E_BUFFER_FULL;
-    }
-
-    return SOFAB_RET_OK;
+    return _varint_encode(ctx, _type_encode(id, type));
 }
 
 /*!
@@ -289,62 +303,181 @@ static sofab_ret_t _write_id_varint (
         return ret;
     }
 
-    if (_varint_encode(ctx, payload) < 0)
-    {
-        return SOFAB_RET_E_BUFFER_FULL;
-    }
-
-    return SOFAB_RET_OK;
+    return _varint_encode(ctx, payload);
 }
 
 #if !defined(SOFAB_DISABLE_FIXLEN_SUPPORT)
 /*!
- * @brief Copy fixed-length data to the buffer in source byte order.
+ * @brief Array flag on the type argument of @ref _write_fixlen, and the mask that
+ *        leaves the type.
  *
- * @param ctx      Output stream context.
- * @param data     Pointer to the bytes to write.
- * @param datalen  Number of bytes to write.
- * @return SOFAB_RET_OK on success, SOFAB_RET_E_BUFFER_FULL on overflow.
+ * The flag is the first bit above the subtype tag. Without array support both
+ * are chosen so that the array branch and the masking fold away.
  */
-static sofab_ret_t _write_fixlen (sofab_ostream_t *ctx, const void *data, size_t datalen)
-{
-    const uint8_t *bytes = (const uint8_t *)data;
+#if !defined(SOFAB_DISABLE_ARRAY_SUPPORT)
+# define SOFAB_FIXLEN_ARRAY     0x08
+# define SOFAB_FIXLEN_TYPE_MASK 0x07
+#else
+# define SOFAB_FIXLEN_ARRAY     0
+# define SOFAB_FIXLEN_TYPE_MASK (~0)
+#endif /* !defined(SOFAB_DISABLE_ARRAY_SUPPORT) */
 
-    for (size_t i = 0; i < datalen; i++)
-    {
-        if (_push_byte(ctx, bytes[i]) != 0)
-        {
-            return SOFAB_RET_E_BUFFER_FULL;
-        }
-    }
-
-    return SOFAB_RET_OK;
-}
-
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 /*!
- * @brief Copy fixed-length data to the buffer in reversed byte order.
+ * @brief Test for a type whose payload is a float in this build.
  *
- * Used on big-endian targets to emit little-endian floating-point payloads.
- *
- * @param ctx      Output stream context.
- * @param data     Pointer to the bytes to write.
- * @param datalen  Number of bytes to write.
- * @return SOFAB_RET_OK on success, SOFAB_RET_E_BUFFER_FULL on overflow.
+ * Without FP64 support the fp64 subtype is no part of the format, so there is
+ * nothing to recognise.
  */
-static sofab_ret_t _write_fixlen_reverse (sofab_ostream_t *ctx, const uint8_t *data, int32_t datalen)
+#if !defined(SOFAB_DISABLE_FP64_SUPPORT)
+# define SOFAB_IS_FLOAT(type) ((type) <= SOFAB_FIXLENTYPE_FP64)
+#else
+# define SOFAB_IS_FLOAT(type) ((type) == SOFAB_FIXLENTYPE_FP32)
+#endif /* !defined(SOFAB_DISABLE_FP64_SUPPORT) */
+
+/*!
+ * @brief Shared body of the scalar and the array fixlen writer.
+ *
+ * Emits the field header, for an array the element count, the fixlen_word and
+ * then the payload. The two forms differ in nothing but that count, so one copy
+ * serves both.
+ *
+ * Floats are the one payload that is looked at: every NaN is written as the
+ * canonical one, 0x7FC00000 or 0x7FF8000000000000 (CORELIB_PLAN §4.6, §6.5).
+ * The test is on the bits as an integer, so no compiler option such as
+ * -ffast-math can remove it, and on a copy, so @p data may have any alignment.
+ * The copy is a byte loop rather than a memcpy: nothing else in this file needs
+ * libc, and an image that does not link memcpy yet would pay for all of it. Its
+ * reads are volatile because GCC turns the plain loop back into that call.
+ *
+ * @param ctx    Output stream context.
+ * @param id     Field identifier.
+ * @param data   Pointer to the bytes to write.
+ * @param size   For an array the number of elements, for a scalar the size in
+ *               bytes. The width of a float follows from its type instead.
+ * @param flags  Fixed-length type, with @ref SOFAB_FIXLEN_ARRAY set for an array,
+ *               which must be one of floats.
+ * @return SOFAB_RET_OK on success, or an sofab_ret_t error code.
+ */
+static sofab_ret_t _write_fixlen (
+    sofab_ostream_t *ctx, sofab_id_t id, const void *data,
+    size_t size, int flags)
 {
-    for (int32_t i = datalen - 1; i >= 0; i--)
+    /* Advanced only where a float is read: any other payload has one element, and
+     * an empty one may be (NULL, 0). */
+    const uint8_t *next = (const uint8_t *)data;
+    const int type = flags & SOFAB_FIXLEN_TYPE_MASK;
+    size_t count = 1;
+    sofab_ret_t ret;
+
+    if ((flags & SOFAB_FIXLEN_ARRAY) != 0)
     {
-        if (_push_byte(ctx, data[i]) != 0)
+        count = size;
+        ret = _write_id_varint(ctx, id, SOFAB_TYPE_FIXLENARRAY, count);
+    }
+    else
+    {
+        ret = _write_id_type(ctx, id, SOFAB_TYPE_FIXLEN);
+    }
+
+    if (ret != SOFAB_RET_OK)
+    {
+        return ret;
+    }
+
+    if (SOFAB_IS_FLOAT(type))
+    {
+#if !defined(SOFAB_DISABLE_FP64_SUPPORT)
+        size = (size_t)4 << type;
+#else
+        size = 4;
+#endif /* !defined(SOFAB_DISABLE_FP64_SUPPORT) */
+    }
+
+    // The fixlen_word (element width + subtype) is ALWAYS written, even for a
+    // zero-count array. Otherwise an empty fp32 and an empty fp64 array would be
+    // wire-identical ([header][count=0]) and a decoder could not tell them apart.
+    // A zero-count array is thus [header][count=0][fixlen_word], with no payload.
+    if ((ret = _varint_encode(ctx, _type_encode(size, type))) != SOFAB_RET_OK)
+    {
+        return ret;
+    }
+
+    for (; count > 0; count--)
+    {
+        const uint8_t *bytes = next;
+
+#if !defined(SOFAB_DISABLE_FP64_SUPPORT)
+        uint32_t word[2];
+
+        if (SOFAB_IS_FLOAT(type))
         {
-            return SOFAB_RET_E_BUFFER_FULL;
+            /* The value goes to the end of word[] that holds the exponent, so
+             * word[SOFAB_HI] is the upper half of an fp64 and all of an fp32,
+             * whose other half stays zero. */
+            word[SOFAB_LO] = 0;
+            uint8_t *copy = (uint8_t *)word;
+# if !defined(SOFAB_BIG_ENDIAN)
+            copy += sizeof(word) - size;
+# endif /* !defined(SOFAB_BIG_ENDIAN) */
+            bytes = copy;
+            size_t n = size;
+            do
+            {
+                n--;
+                copy[n] = ((const volatile uint8_t *)next)[n];
+            } while (n != 0);
+            next += size;
+
+            /* Infinity without its sign bit: 0xFF000000 for fp32, 0xFFE00000 for
+             * fp64, which has three more exponent bits. Anything above it is a
+             * NaN, and for an fp64 the low half decides when the upper halves
+             * are equal. */
+            uint32_t inf = (uint32_t)((int32_t)0xFF000000 >> (type * 3));
+            if ((word[SOFAB_HI] << 1) >= inf + (word[SOFAB_LO] == 0))
+            {
+                /* The same exponent plus the quiet bit, sign clear. */
+                word[SOFAB_HI] = (uint32_t)((int32_t)inf >> 1) >> 1;
+                word[SOFAB_LO] = 0;
+            }
+        }
+#else
+        uint32_t word;
+
+        if (SOFAB_IS_FLOAT(type))
+        {
+            uint8_t *copy = (uint8_t *)&word;
+            bytes = copy;
+            size_t n = sizeof(word);
+            do
+            {
+                n--;
+                copy[n] = ((const volatile uint8_t *)next)[n];
+            } while (n != 0);
+            next += sizeof(word);
+            if ((uint32_t)(word << 1) > UINT32_C(0xFF000000))
+            {
+                word = UINT32_C(0x7FC00000);
+            }
+        }
+#endif /* !defined(SOFAB_DISABLE_FP64_SUPPORT) */
+
+        for (size_t i = 0; i < size; i++)
+        {
+#if defined(SOFAB_BIG_ENDIAN)
+            // A float is little-endian on the wire; every other payload is bytes.
+            uint8_t byte = SOFAB_IS_FLOAT(type) ? bytes[size - 1 - i] : bytes[i];
+#else
+            uint8_t byte = bytes[i];
+#endif /* defined(SOFAB_BIG_ENDIAN) */
+            if ((ret = _push_byte(ctx, byte)) != SOFAB_RET_OK)
+            {
+                return ret;
+            }
         }
     }
 
     return SOFAB_RET_OK;
 }
-#endif /* defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ */
 #endif /* !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) */
 
 //
@@ -455,10 +588,10 @@ extern sofab_ret_t sofab_ostream_write_fixlen (
     sofab_ostream_t *ctx, sofab_id_t id, const void *data, int32_t datalen,
     sofab_fixlentype_t type)
 {
-    sofab_ret_t ret;
-
     assert(ctx != NULL);
     assert(datalen == 0 || data != NULL);
+    // a float has the one width its type names
+    assert(!SOFAB_IS_FLOAT(type) || datalen == 4 << (int)type);
 
 #if SOFAB_FIXLEN_MAX < INT32_MAX
     /* The format ceiling binds the encoder too (CORELIB_PLAN §6.2 states it over
@@ -492,35 +625,7 @@ extern sofab_ret_t sofab_ostream_write_fixlen (
     }
 #endif /* SOFAB_STRICT_UTF8 */
 
-    if ((ret = _write_id_varint(ctx, id, SOFAB_TYPE_FIXLEN,
-            _type_encode(datalen, type))) != SOFAB_RET_OK)
-    {
-        return ret;
-    }
-
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    if (type == SOFAB_FIXLENTYPE_FP32 || type == SOFAB_FIXLENTYPE_FP64)
-    {
-        if ((ret = _write_fixlen_reverse(ctx, data, datalen)) != SOFAB_RET_OK)
-        {
-            return ret;
-        }
-    }
-    else
-    {
-        if ((ret = _write_fixlen(ctx, data, (size_t)datalen)) != SOFAB_RET_OK)
-        {
-            return ret;
-        }
-    }
-#else
-    if ((ret = _write_fixlen(ctx, data, (size_t)datalen)) != SOFAB_RET_OK)
-    {
-        return ret;
-    }
-#endif /* defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ */
-
-    return SOFAB_RET_OK;
+    return _write_fixlen(ctx, id, data, (size_t)datalen, (int)type);
 }
 #endif /* !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) */
 
@@ -605,9 +710,9 @@ static sofab_ret_t _write_varint_array (
             enc = _zigzag_encode(value);
         }
 
-        if (_varint_encode(ctx, enc) < 0)
+        if ((ret = _varint_encode(ctx, enc)) != SOFAB_RET_OK)
         {
-            return SOFAB_RET_E_BUFFER_FULL;
+            return ret;
         }
 
         ptr += element_size;
@@ -646,15 +751,15 @@ extern sofab_ret_t sofab_ostream_write_array_of_fixlen (
     int32_t element_count, int32_t element_size,
     sofab_fixlentype_t type)
 {
-    sofab_ret_t ret;
-
     assert(ctx != NULL);
     assert(element_count >= 0); /* zero-count arrays are legal */
     assert(data != NULL || element_count == 0); /* data unused when empty */
     assert(element_size > 0);
 
     // only FP32 and FP64 are supported for fixlen arrays
-    assert(type <= SOFAB_FIXLENTYPE_FP64);
+    assert(SOFAB_IS_FLOAT(type));
+    assert(element_size == 4 << (int)type);
+    (void)element_size; /* the width follows from the type */
 
 #if SOFAB_ARRAY_MAX < INT32_MAX
     /* Same §6.2 count ceiling as _write_varint_array; see there. */
@@ -664,56 +769,7 @@ extern sofab_ret_t sofab_ostream_write_array_of_fixlen (
     }
 #endif /* SOFAB_ARRAY_MAX < INT32_MAX */
 
-    if ((ret = _write_id_varint(ctx, id, SOFAB_TYPE_FIXLENARRAY,
-            (sofab_unsigned_t)element_count)) != SOFAB_RET_OK)
-    {
-        return ret;
-    }
-
-    // The shared fixlen_word (element width + subtype) is ALWAYS written, even
-    // for a zero-count array. Otherwise an empty fp32 and an empty fp64 array
-    // would be wire-identical ([header][count=0]) and a decoder could not tell
-    // them apart. A zero-count array is thus [header][count=0][fixlen_word], with
-    // no payload.
-    if (_varint_encode(ctx, _type_encode(element_size, type)) < 0)
-    {
-        return SOFAB_RET_E_BUFFER_FULL;
-    }
-
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    const uint8_t *ptr = (const uint8_t*)data;
-    for (int32_t i = 0; i < element_count; i++)
-    {
-        // Big-endian host: each float element is byte-reversed on its way out,
-        // so the payload has to be walked one element at a time.
-        if (type == SOFAB_FIXLENTYPE_FP32 || type == SOFAB_FIXLENTYPE_FP64)
-        {
-            if ((ret = _write_fixlen_reverse(ctx, ptr, element_size)) != SOFAB_RET_OK)
-            {
-                return ret;
-            }
-        }
-        else
-        {
-            if ((ret = _write_fixlen(ctx, ptr, (size_t)element_size)) != SOFAB_RET_OK)
-            {
-                return ret;
-            }
-        }
-        ptr += element_size;
-    }
-#else
-    // Little-endian host: the elements are already in wire order and lie
-    // contiguously, so the whole payload is one flat byte range — the
-    // per-element loop would emit exactly these bytes, one call at a time.
-    if ((ret = _write_fixlen(ctx, data,
-             (size_t)element_count * (size_t)element_size)) != SOFAB_RET_OK)
-    {
-        return ret;
-    }
-#endif /* defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ */
-
-    return SOFAB_RET_OK;
+    return _write_fixlen(ctx, id, data, (size_t)element_count, (int)type | SOFAB_FIXLEN_ARRAY);
 }
 #endif /* !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) */
 #endif /* !defined(SOFAB_DISABLE_ARRAY_SUPPORT) */
