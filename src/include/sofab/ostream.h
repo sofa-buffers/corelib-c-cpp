@@ -301,10 +301,17 @@ extern sofab_ret_t sofab_ostream_write_signed (
  * from @p data into the output stream. The @p type parameter specifies the
  * semantic type of the fixed-length data.
  *
+ * A float (FP32, FP64) is read in host byte order from any alignment and written
+ * little-endian. Every value keeps its exact bits except a NaN: whatever its
+ * sign, kind or payload, it is written as 0x7FC00000 or 0x7FF8000000000000.
+ * Strings and blobs are copied unchanged. FP64 must not be passed in a build
+ * with @c SOFAB_DISABLE_FP64_SUPPORT, whose format does not contain it.
+ *
  * @param ctx      Pointer to the output stream context.
  * @param id       Field identifier.
  * @param data     Pointer to bytes to write (may be NULL if datalen is 0).
- * @param datalen  Number of bytes to write from @p data.
+ * @param datalen  Number of bytes to write from @p data; always 4 for FP32 and
+ *                 8 for FP64.
  * @param type     Semantic fixed-length type (sofab_fixlentype_t).
  *
  * @return SOFAB_RET_OK on success, otherwise an sofab_ret_t error code.
@@ -338,6 +345,9 @@ static inline sofab_ret_t sofab_ostream_write_boolean (
 /*!
  * @brief Write a 32-bit floating-point value.
  *
+ * Keeps the exact bits of every value except a NaN, which is always written as
+ * 0x7FC00000.
+ *
  * @param ctx    Pointer to the output stream context.
  * @param id     Field identifier.
  * @param value  Float value to encode.
@@ -352,6 +362,9 @@ static inline sofab_ret_t sofab_ostream_write_fp32 (
 
 /*!
  * @brief Write a 64-bit floating-point value.
+ *
+ * Keeps the exact bits of every value except a NaN, which is always written as
+ * 0x7FF8000000000000.
  *
  * @param ctx    Pointer to the output stream context.
  * @param id     Field identifier.
@@ -452,13 +465,16 @@ extern sofab_ret_t sofab_ostream_write_array_of_signed (
  * Writes a contiguous block representing @p element_count elements of fixed
  * size @p element_size. The @p type describes the semantic fixed-length type
  * for the array elements.
- * Only floating-point types (FP32, FP64) are supported for fixed-length arrays.
+ * Only floating-point types (FP32, FP64) are supported for fixed-length arrays;
+ * no other type may be passed, nor FP64 with @c SOFAB_DISABLE_FP64_SUPPORT.
+ * Each element is written as sofab_ostream_write_fixlen() writes a float: a NaN
+ * in its canonical form, everything else bit for bit.
  *
  * @param ctx            Pointer to the output stream context.
  * @param id             Field identifier.
  * @param data           Pointer to element data.
  * @param element_count  Number of elements.
- * @param element_size   Size of each element in bytes.
+ * @param element_size   Size of each element in bytes: 4 for FP32, 8 for FP64.
  * @param type           Semantic fixed-length type of elements.
  *
  * @return SOFAB_RET_OK on success, otherwise an error code.

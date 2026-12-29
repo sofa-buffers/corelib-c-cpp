@@ -605,5 +605,6 @@ present), and `roundtrip`.
 - **Integers** are decimal JSON number literals spanning the full `u64`/`i64`
   range.
 - **Floats** are JSON numbers when finite; `±infinity` is encoded as the strings
-  `"inf"` / `"-inf"`. `NaN` is intentionally excluded because its bit pattern is
-  not portable across architectures.
+  `"inf"` / `"-inf"`. `NaN` is intentionally excluded: a JSON number cannot
+  express it. That every `NaN` is written as the canonical one is covered by each
+  implementation's own tests.

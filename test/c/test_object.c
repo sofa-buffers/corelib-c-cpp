@@ -4493,6 +4493,62 @@ static void test_object_holder_keeps_a_16_bit_slot_count (void)
         "and the value written last is the one in the last slot");
 }
 
+/* The descriptor walk writes its floats through the stream API, so the canonical
+ * NaN of CORELIB_PLAN §4.6 holds for a scalar and for an array member too. A NaN
+ * always differs from the default, so none of the fields is omitted. */
+static void test_object_encode_canonical_nan (void)
+{
+    const uint32_t nan32 = UINT32_C(0xFF800001);
+    const uint64_t nan64 = UINT64_C(0xFFF0000000000001);
+    uint8_t buffer[80];
+    sofab_ostream_t ctx;
+    fullscale_message_seq_struct_t scalars;
+    fullscale_message_seq_struct_of_fp_arrays_t arrays;
+
+    TEST_ASSERT_EQUAL(sizeof(nan32), sizeof(scalars.fp32));
+    TEST_ASSERT_EQUAL(sizeof(nan64), sizeof(scalars.fp64));
+
+    memcpy(&scalars, &_info_defaults_fullscale_message_seq_struct, sizeof(scalars));
+    memcpy(&scalars.fp32, &nan32, sizeof(nan32));
+    memcpy(&scalars.fp64, &nan64, sizeof(nan64));
+
+    sofab_ostream_init(&ctx, buffer, sizeof(buffer), 0, NULL, NULL);
+    TEST_ASSERT_EQUAL(SOFAB_RET_OK,
+        sofab_object_encode(&ctx, &_info_fullscale_message_seq_struct, &scalars));
+
+    const uint8_t expected_scalars[] = {
+        0x0A, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x7F,
+        0x02, 0x20, 0x00, 0x00, 0xC0, 0x7F};
+    TEST_ASSERT_EQUAL_size_t(sizeof(expected_scalars), sofab_ostream_bytes_used(&ctx));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected_scalars, buffer, sizeof(expected_scalars));
+
+    memset(&arrays, 0, sizeof(arrays));
+    memcpy(&arrays.fp32[1], &nan32, sizeof(nan32));
+    arrays.fp32[2] = -0.0f;
+    memcpy(&arrays.fp64[3], &nan64, sizeof(nan64));
+    arrays.fp64[4] = -0.0;
+
+    sofab_ostream_init(&ctx, buffer, sizeof(buffer), 0, NULL, NULL);
+    TEST_ASSERT_EQUAL(SOFAB_RET_OK,
+        sofab_object_encode(&ctx, &_info_fullscale_message_seq_struct_of_fp_arrays, &arrays));
+
+    const uint8_t expected_arrays[] = {
+        0x0D, 0x05, 0x41,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x7F,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
+        0x05, 0x05, 0x20,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0xC0, 0x7F,
+            0x00, 0x00, 0x00, 0x80,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00};
+    TEST_ASSERT_EQUAL_size_t(sizeof(expected_arrays), sofab_ostream_bytes_used(&ctx));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected_arrays, buffer, sizeof(expected_arrays));
+}
+
 int test_object_main (void)
 {
     UNITY_BEGIN();
@@ -4606,6 +4662,7 @@ int test_object_main (void)
 #endif
     RUN_TEST(test_object_encode_blob_len_clamped);
     RUN_TEST(test_object_encode_array_len_clamped);
+    RUN_TEST(test_object_encode_canonical_nan);
 
     RUN_TEST(test_object_default_image_may_be_a_prefix);
     RUN_TEST(test_object_extent_zero_means_the_whole_object);

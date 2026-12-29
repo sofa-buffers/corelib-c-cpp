@@ -3162,103 +3162,216 @@ static void _full_scale_example(sofab_istream_t *ctx, sofab_id_t id, size_t size
 #endif
 
 #if !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) && !defined(SOFAB_DISABLE_ARRAY_SUPPORT)
-/* CORELIB_PLAN §6.5, "Testing (normative)": a signaling, a quiet and a negative
- * fp32 NaN must each round-trip BIT-FOR-BIT, at a scalar and at an array
- * position, across decode -> re-encode.
+/* CORELIB_PLAN §6.5, "Testing (normative)", and §7.2 item 5b: every NaN pattern is
+ * accepted and delivered as a NaN, at a scalar and at an array position, and
+ * decode -> re-encode writes the canonical one. Nothing else changes its bits.
  *
- * isnan() cannot see the difference this test exists for. IEEE-754 tells a
- * quiet NaN from a signaling one by the top mantissa bit, and widening an fp32
- * through a double sets that bit — so a port that quieted an sNaN, or that
- * normalised any NaN payload, would still satisfy every isnan() assertion in
- * this repository while changing the bytes on the wire. The comparison is
- * therefore on the bit pattern, never on the value: NaN != NaN, so == proves
- * nothing here either way.
- *
- * §6.5's table has nothing for a native-fp32 target like this one to *do* — the
- * payload never passes through a wider float. The test obligation is stated
- * unconditionally all the same, and it is what keeps that true.
+ * The wire bytes are built by hand, so the input does not depend on the encoder
+ * under test. Which NaN the decoder delivers is up to the target, so only that it
+ * is one is checked -- on the bits, because a build with -ffast-math may fold
+ * isnan() to 0.
  */
-#define FP32_SNAN   UINT32_C(0x7F800001)   /* signaling: quiet bit clear, payload non-zero */
-#define FP32_QNAN   UINT32_C(0x7FC00001)   /* quiet */
-#define FP32_NQNAN  UINT32_C(0xFFC00001)   /* negative quiet */
+typedef struct {
+    uint64_t in;        /* bit pattern on the wire */
+    uint64_t out;       /* bit pattern after decode -> re-encode */
+} nan_wire_t;
+
+#define NAN_WIRE_MAX 12
+
+static const nan_wire_t _nan_wire_fp32[] = {
+    { UINT32_C(0x7FC00000), UINT32_C(0x7FC00000) },   /* the canonical one */
+    { UINT32_C(0x00000000), UINT32_C(0x00000000) },   /* +0 */
+    { UINT32_C(0x7F800001), UINT32_C(0x7FC00000) },   /* signaling */
+    { UINT32_C(0x80000000), UINT32_C(0x80000000) },   /* -0 */
+    { UINT32_C(0x7FC00001), UINT32_C(0x7FC00000) },   /* quiet with a payload */
+    { UINT32_C(0x7F800000), UINT32_C(0x7F800000) },   /* +inf */
+    { UINT32_C(0xFFC00000), UINT32_C(0x7FC00000) },   /* negative quiet */
+    { UINT32_C(0xFF800000), UINT32_C(0xFF800000) },   /* -inf */
+    { UINT32_C(0xFF923456), UINT32_C(0x7FC00000) },   /* negative signaling with a payload */
+    { UINT32_C(0x00000001), UINT32_C(0x00000001) },   /* smallest subnormal */
+    { UINT32_C(0x7FFFFFFF), UINT32_C(0x7FC00000) },   /* every payload bit */
+    { UINT32_C(0x7F7FFFFF), UINT32_C(0x7F7FFFFF) },   /* largest finite value */
+};
+
+#if !defined(SOFAB_DISABLE_FP64_SUPPORT)
+static const nan_wire_t _nan_wire_fp64[] = {
+    { UINT64_C(0x7FF8000000000000), UINT64_C(0x7FF8000000000000) },
+    { UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000) },
+    { UINT64_C(0x7FF0000000000001), UINT64_C(0x7FF8000000000000) },   /* signaling, low word only */
+    { UINT64_C(0x8000000000000000), UINT64_C(0x8000000000000000) },
+    { UINT64_C(0x7FF0000100000000), UINT64_C(0x7FF8000000000000) },   /* signaling, high word only */
+    { UINT64_C(0x7FF0000000000000), UINT64_C(0x7FF0000000000000) },
+    { UINT64_C(0xFFF8000000000000), UINT64_C(0x7FF8000000000000) },
+    { UINT64_C(0xFFF0000000000000), UINT64_C(0xFFF0000000000000) },
+    { UINT64_C(0xFFF8000000000001), UINT64_C(0x7FF8000000000000) },
+    { UINT64_C(0x0000000000000001), UINT64_C(0x0000000000000001) },
+    { UINT64_C(0x7FFFFFFFFFFFFFFF), UINT64_C(0x7FF8000000000000) },
+    { UINT64_C(0x7FEFFFFFFFFFFFFF), UINT64_C(0x7FEFFFFFFFFFFFFF) },
+};
+#endif
 
 typedef struct {
-    float scalar;
-    float array[3];
-    int   scalar_calls;
-    int   array_calls;
-} test_nan_bits_t;
+    size_t width;
+    union { float f32; double f64; uint8_t raw[8]; } scalar;
+    union { float f32[NAN_WIRE_MAX]; double f64[NAN_WIRE_MAX]; uint8_t raw[8 * NAN_WIRE_MAX]; } array;
+    int    scalar_calls;
+    int    array_calls;
+} test_nan_t;
 
-static uint32_t _fp32_bits (float f)
+static void _nan_callback (sofab_istream_t *ctx, sofab_id_t id, size_t size, size_t count, void *usrptr)
 {
-    uint32_t bits;
-    memcpy(&bits, &f, sizeof(bits));
-    return bits;
-}
-
-static void _nan_bits_callback (sofab_istream_t *ctx, sofab_id_t id, size_t size, size_t count, void *usrptr)
-{
-    test_nan_bits_t *test = (test_nan_bits_t *)usrptr;
+    test_nan_t *test = (test_nan_t *)usrptr;
     (void)size;
     (void)count;
 
     if (id == 1)
     {
         test->scalar_calls++;
-        sofab_istream_read_fp32(ctx, &test->scalar);
+#if !defined(SOFAB_DISABLE_FP64_SUPPORT)
+        if (test->width == 8)
+        {
+            sofab_istream_read_fp64(ctx, &test->scalar.f64);
+            return;
+        }
+#endif
+        sofab_istream_read_fp32(ctx, &test->scalar.f32);
     }
     else if (id == 2)
     {
         test->array_calls++;
-        sofab_istream_read_array_of_fp32(ctx, test->array, sizeof(test->array) / sizeof(test->array[0]));
+#if !defined(SOFAB_DISABLE_FP64_SUPPORT)
+        if (test->width == 8)
+        {
+            sofab_istream_read_array_of_fp64(ctx, test->array.f64, NAN_WIRE_MAX);
+            return;
+        }
+#endif
+        sofab_istream_read_array_of_fp32(ctx, test->array.f32, NAN_WIRE_MAX);
     }
 }
 
-static void test_fp32_nan_payloads_round_trip_bit_for_bit (void)
+/* scalar id 1 = item[at], array id 2 = every item */
+static size_t _nan_message (uint8_t *msg, const nan_wire_t *item, size_t at, size_t width, int reencoded)
 {
-    /* Hand-built so the input does not depend on the encoder under test:
-     *   id 1, FIXLEN, fixlen_word (4 << 3) | fp32, sNaN
-     *   id 2, FIXLENARRAY, count 3, fixlen_word (4 << 3) | fp32, then the three
-     * All payloads little-endian (§4.6). */
-    const uint8_t wire[] = {
-        0x0A, 0x20, 0x01, 0x00, 0x80, 0x7F,                   /* scalar sNaN   */
-        0x15, 0x03, 0x20, 0x01, 0x00, 0x80, 0x7F,             /* array[0] sNaN */
-                          0x01, 0x00, 0xC0, 0x7F,             /* array[1] qNaN */
-                          0x01, 0x00, 0xC0, 0xFF,             /* array[2] -qNaN*/
-    };
+    const uint8_t word = (width == 4) ? 0x20 : 0x41;   /* fixlen_word: width and subtype */
+    size_t len = 0;
 
-    test_nan_bits_t test;
-    memset(&test, 0, sizeof(test));
+    msg[len++] = 0x0A;
+    msg[len++] = word;
+    for (size_t i = 0; i <= NAN_WIRE_MAX; i++)
+    {
+        const nan_wire_t *src = (i == 0) ? &item[at] : &item[i - 1];
+        uint64_t bits = reencoded ? src->out : src->in;
 
-    sofab_istream_t ctx;
-    sofab_istream_init(&ctx, _nan_bits_callback, &test);
+        for (size_t k = 0; k < width; k++)
+        {
+            msg[len++] = (uint8_t)(bits >> (8 * k));
+        }
+        if (i == 0)
+        {
+            msg[len++] = 0x15;
+            msg[len++] = NAN_WIRE_MAX;
+            msg[len++] = word;
+        }
+    }
 
-    sofab_ret_t ret = sofab_istream_feed(&ctx, wire, sizeof(wire));
-    TEST_ASSERT_EQUAL_MESSAGE(SOFAB_RET_OK, ret, "feed did not accept the NaN message");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(1, test.scalar_calls, "scalar field not delivered exactly once");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(1, test.array_calls, "array field not delivered exactly once");
+    return len;
+}
 
-    /* Decode kept every payload verbatim -- the quiet bit included. */
-    TEST_ASSERT_EQUAL_HEX32_MESSAGE(FP32_SNAN,  _fp32_bits(test.scalar),   "scalar sNaN payload changed on decode");
-    TEST_ASSERT_EQUAL_HEX32_MESSAGE(FP32_SNAN,  _fp32_bits(test.array[0]), "array sNaN payload changed on decode");
-    TEST_ASSERT_EQUAL_HEX32_MESSAGE(FP32_QNAN,  _fp32_bits(test.array[1]), "array qNaN payload changed on decode");
-    TEST_ASSERT_EQUAL_HEX32_MESSAGE(FP32_NQNAN, _fp32_bits(test.array[2]), "array -qNaN payload changed on decode");
+/* Compare a delivered value with the bits that were on the wire. */
+static void _check_delivered (const uint8_t *value, uint64_t wire, size_t width)
+{
+    uint64_t bits;
+    uint64_t inf = (width == 4) ? UINT64_C(0x7F800000) : UINT64_C(0x7FF0000000000000);
+    uint64_t mask = (width == 4) ? UINT64_C(0x7FFFFFFF) : UINT64_C(0x7FFFFFFFFFFFFFFF);
 
-    /* And re-encode reproduces the exact bytes that were fed. */
-    uint8_t out[sizeof(wire)];
-    sofab_ostream_t os;
-    sofab_ostream_init(&os, out, sizeof(out), 0, NULL, NULL);
+    if (width == 4)
+    {
+        uint32_t bits32;
+        memcpy(&bits32, value, sizeof(bits32));
+        bits = bits32;
+    }
+    else
+    {
+        memcpy(&bits, value, sizeof(bits));
+    }
 
-    TEST_ASSERT_EQUAL_MESSAGE(SOFAB_RET_OK, sofab_ostream_write_fp32(&os, 1, test.scalar),
-                              "re-encode of the scalar failed");
-    TEST_ASSERT_EQUAL_MESSAGE(SOFAB_RET_OK,
-                              sofab_ostream_write_array_of_fp32(&os, 2, test.array,
-                                                                sizeof(test.array) / sizeof(test.array[0])),
-                              "re-encode of the array failed");
+    if ((wire & mask) > inf)
+    {
+        TEST_ASSERT_TRUE_MESSAGE((bits & mask) > inf, "a NaN was not delivered as a NaN");
+    }
+    else
+    {
+        TEST_ASSERT_EQUAL_HEX64_MESSAGE(wire, bits, "a value changed its bits");
+    }
+}
 
-    size_t used = sofab_ostream_bytes_used(&os);
-    TEST_ASSERT_EQUAL_size_t_MESSAGE(sizeof(wire), used, "re-encoded length differs");
-    TEST_ASSERT_EQUAL_UINT8_ARRAY_MESSAGE(wire, out, sizeof(wire), "re-encoded bytes differ from the input");
+static void _check_nan_message (const nan_wire_t *item, size_t width)
+{
+    for (size_t at = 0; at < NAN_WIRE_MAX; at++)
+    {
+        uint8_t wire[8 * (NAN_WIRE_MAX + 1) + 5];
+        uint8_t expected[sizeof(wire)];
+        size_t len = _nan_message(wire, item, at, width, 0);
+        _nan_message(expected, item, at, width, 1);
+
+        /* chunk == 1 splits every value, chunk == len feeds the message whole */
+        for (size_t chunk = 1; chunk <= len; chunk += len - 1)
+        {
+            test_nan_t test;
+            sofab_istream_t ctx;
+            sofab_ret_t ret = SOFAB_RET_OK;
+
+            memset(&test, 0, sizeof(test));
+            test.width = width;
+            sofab_istream_init(&ctx, _nan_callback, &test);
+            for (size_t pos = 0; pos < len; pos += chunk)
+            {
+                ret = sofab_istream_feed(&ctx, wire + pos, chunk);
+                TEST_ASSERT_NOT_EQUAL_MESSAGE(SOFAB_RET_E_INVALID_MSG, ret, "a NaN is not INVALID");
+            }
+            TEST_ASSERT_EQUAL_MESSAGE(SOFAB_RET_OK, ret, "message not complete");
+            TEST_ASSERT_EQUAL_INT_MESSAGE(1, test.scalar_calls, "scalar not delivered exactly once");
+            TEST_ASSERT_EQUAL_INT_MESSAGE(1, test.array_calls, "array not delivered exactly once");
+
+            _check_delivered(test.scalar.raw, item[at].in, width);
+            for (size_t i = 0; i < NAN_WIRE_MAX; i++)
+            {
+                _check_delivered(test.array.raw + i * width, item[i].in, width);
+            }
+
+            uint8_t out[sizeof(wire)];
+            sofab_ostream_t os;
+            sofab_ostream_init(&os, out, sizeof(out), 0, NULL, NULL);
+#if !defined(SOFAB_DISABLE_FP64_SUPPORT)
+            if (width == 8)
+            {
+                TEST_ASSERT_EQUAL(SOFAB_RET_OK, sofab_ostream_write_fp64(&os, 1, test.scalar.f64));
+                TEST_ASSERT_EQUAL(SOFAB_RET_OK, sofab_ostream_write_array_of_fp64(&os, 2, test.array.f64, NAN_WIRE_MAX));
+            }
+            else
+#endif
+            {
+                TEST_ASSERT_EQUAL(SOFAB_RET_OK, sofab_ostream_write_fp32(&os, 1, test.scalar.f32));
+                TEST_ASSERT_EQUAL(SOFAB_RET_OK, sofab_ostream_write_array_of_fp32(&os, 2, test.array.f32, NAN_WIRE_MAX));
+            }
+
+            TEST_ASSERT_EQUAL_size_t_MESSAGE(len, sofab_ostream_bytes_used(&os), "re-encoded length differs");
+            TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(expected, out, len, "re-encoded bytes are not canonical");
+        }
+    }
+}
+
+static void test_fp32_nan_reencodes_canonically (void)
+{
+    _check_nan_message(_nan_wire_fp32, 4);
+}
+
+static void test_fp64_nan_reencodes_canonically (void)
+{
+#if !defined(SOFAB_DISABLE_FP64_SUPPORT)
+    _check_nan_message(_nan_wire_fp64, 8);
+#endif
 }
 #endif /* !SOFAB_DISABLE_FIXLEN_SUPPORT && !SOFAB_DISABLE_ARRAY_SUPPORT */
 
@@ -3910,7 +4023,8 @@ int test_istream_main (void)
 #endif
 
 #if !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) && !defined(SOFAB_DISABLE_ARRAY_SUPPORT)
-    RUN_TEST(test_fp32_nan_payloads_round_trip_bit_for_bit);
+    RUN_TEST(test_fp32_nan_reencodes_canonically);
+    RUN_TEST(test_fp64_nan_reencodes_canonically);
 #endif
 
     RUN_TEST(test_msg_invalid_seqend_id_overflow);

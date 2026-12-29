@@ -987,23 +987,11 @@ static void test_write_array_of_fp32_specials (void)
 
     const uint8_t expected[] = {
         0x05, 0x05, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00,
-        0x00, 0x80, 0x7F, 0x00, 0x00, 0x80, 0xFF
-        /*, 0x00, 0x00, 0xC0, 0x7F => test NaN separately, as there are multiple binary representations */};
+        0x00, 0x80, 0x7F, 0x00, 0x00, 0x80, 0xFF, 0x00, 0x00, 0xC0, 0x7F};
 
     TEST_ASSERT_EQUAL_MESSAGE(ret, SOFAB_RET_OK, "ret != SOFAB_RET_OK");
-    TEST_ASSERT_EQUAL_size_t_MESSAGE(sizeof(expected), used - sizeof(array[0]), "used != sizeof(expected)");
-    TEST_ASSERT_EQUAL_UINT8_ARRAY_MESSAGE(expected, buffer, used - sizeof(array[0]), "buffer != expected");
-
-    float nan_value;
-    memcpy(&nan_value, &buffer[used - sizeof(array[0])], sizeof(nan_value));
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    uint32_t tmp;
-    memcpy(&tmp, &nan_value, sizeof(tmp));
-    tmp = __builtin_bswap32(tmp);
-    memcpy(&nan_value, &tmp, sizeof(nan_value));
-#endif
-
-    TEST_ASSERT_TRUE_MESSAGE(isnan(nan_value), "last value is not NAN");
+    TEST_ASSERT_EQUAL_size_t_MESSAGE(sizeof(expected), used, "used != sizeof(expected)");
+    TEST_ASSERT_EQUAL_UINT8_ARRAY_MESSAGE(expected, buffer, used, "buffer != expected");
 }
 
 static void test_write_array_of_fp64 (void)
@@ -1048,24 +1036,235 @@ static void test_write_array_of_fp64_specials (void)
     const uint8_t expected[] = {
         0x05, 0x05, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0xF0, 0x7F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0xFF,
-        /* 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x7F => test NaN separately, as there are multiple binary representations */};
+        0x00, 0xF0, 0x7F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0xFF, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x7F};
 
     TEST_ASSERT_EQUAL_MESSAGE(ret, SOFAB_RET_OK, "ret != SOFAB_RET_OK");
-    TEST_ASSERT_EQUAL_size_t_MESSAGE(sizeof(expected), used - sizeof(array[0]), "used != sizeof(expected)");
-    TEST_ASSERT_EQUAL_UINT8_ARRAY_MESSAGE(expected, buffer, used - sizeof(array[0]), "buffer != expected");
+    TEST_ASSERT_EQUAL_size_t_MESSAGE(sizeof(expected), used, "used != sizeof(expected)");
+    TEST_ASSERT_EQUAL_UINT8_ARRAY_MESSAGE(expected, buffer, used, "buffer != expected");
+#endif
+}
 
-    double nan_value;
-    memcpy(&nan_value, &buffer[used - sizeof(array[0])], sizeof(nan_value));
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    uint64_t tmp;
-    memcpy(&tmp, &nan_value, sizeof(tmp));
-    tmp = __builtin_bswap64(tmp);
-    memcpy(&nan_value, &tmp, sizeof(nan_value));
+/*****************************************************************************/
+/* the canonical NaN (CORELIB_PLAN §4.6, §6.5) */
+/*****************************************************************************/
+
+/* Every value is handled as its bit pattern: == cannot tell one NaN from
+ * another, nor -0.0 from 0.0. */
+typedef struct
+{
+    uint64_t value;     /* what the application writes */
+    uint64_t wire;      /* what has to arrive on the wire */
+} float_case_t;
+
+#define FP32_NAN(bits)  { UINT32_C(bits), UINT32_C(0x7FC00000) }
+#define FP32_SAME(bits) { UINT32_C(bits), UINT32_C(bits) }
+
+static const float_case_t _fp32_cases[] = {
+    FP32_SAME(0x00000000), FP32_SAME(0x80000000),   /* +0, -0 */
+    FP32_NAN(0x7FC00000),                           /* the canonical one */
+    FP32_SAME(0x7F800000), FP32_SAME(0xFF800000),   /* +inf, -inf */
+    FP32_NAN(0x7F800001),  FP32_NAN(0xFF800001),    /* signaling, both signs */
+    FP32_SAME(0x00000001), FP32_SAME(0x80000001),   /* smallest subnormals */
+    FP32_NAN(0xFFC00000),                           /* negative quiet (x86 0.0/0.0) */
+    FP32_SAME(0x7F7FFFFF), FP32_SAME(0xFF7FFFFF),   /* largest finite values */
+    FP32_NAN(0x7FC00001),  FP32_NAN(0x7F923456),    /* quiet and signaling payload */
+    FP32_SAME(0x3F800000), FP32_SAME(0x007FFFFF),   /* 1.0, largest subnormal */
+    FP32_NAN(0x7FFFFFFF),  FP32_NAN(0xFFFFFFFF),
+};
+
+#if !defined(SOFAB_DISABLE_FP64_SUPPORT)
+#define FP64_NAN(bits)  { UINT64_C(bits), UINT64_C(0x7FF8000000000000) }
+#define FP64_SAME(bits) { UINT64_C(bits), UINT64_C(bits) }
+
+static const float_case_t _fp64_cases[] = {
+    FP64_SAME(0x0000000000000000), FP64_SAME(0x8000000000000000),   /* +0, -0 */
+    FP64_NAN(0x7FF8000000000000),                                   /* the canonical one */
+    FP64_SAME(0x7FF0000000000000), FP64_SAME(0xFFF0000000000000),   /* +inf, -inf */
+    FP64_NAN(0x7FF0000000000001),  FP64_NAN(0xFFF0000000000001),    /* signaling, low word only */
+    FP64_NAN(0x7FF0000080000000),                                   /* ... its top bit */
+    FP64_SAME(0x0000000000000001), FP64_SAME(0x8000000000000001),   /* smallest subnormals */
+    FP64_NAN(0x7FF0000100000000),  FP64_NAN(0xFFF0000100000000),    /* signaling, high word only */
+    FP64_SAME(0x7FEFFFFFFFFFFFFF), FP64_SAME(0xFFEFFFFFFFFFFFFF),   /* largest finite values */
+    FP64_NAN(0xFFF8000000000000),                                   /* negative quiet (x86 0.0/0.0) */
+    FP64_NAN(0x7FF8000000000001),  FP64_NAN(0x7FF123456789ABCD),    /* quiet and signaling payload */
+    FP64_SAME(0x3FF0000000000000), FP64_SAME(0x7F800001DEADBEEF),   /* finite, an fp32 NaN on top */
+    FP64_SAME(0x000FFFFFFFFFFFFF), FP64_SAME(0x7FE0000000000001),
+    FP64_NAN(0x7FFFFFFFFFFFFFFF),  FP64_NAN(0xFFFFFFFFFFFFFFFF),
+};
 #endif
 
-    TEST_ASSERT_TRUE_MESSAGE(isnan(nan_value), "last value is not NAN");
+#define FLOAT_CASES_MAX 32
+
+/* Store a bit pattern as the host's float or double. */
+static void _store_float (uint8_t *dst, uint64_t bits, size_t width)
+{
+    if (width == 4)
+    {
+        uint32_t bits32 = (uint32_t)bits;
+        memcpy(dst, &bits32, sizeof(bits32));
+    }
+    else
+    {
+        memcpy(dst, &bits, sizeof(bits));
+    }
+}
+
+/* Append a bit pattern in wire order. */
+static size_t _append_le (uint8_t *dst, uint64_t bits, size_t width)
+{
+    for (size_t i = 0; i < width; i++)
+    {
+        dst[i] = (uint8_t)(bits >> (8 * i));
+    }
+    return width;
+}
+
+typedef struct
+{
+    uint8_t bytes[300];
+    size_t  len;
+} float_sink_t;
+
+static void _float_sink (sofab_ostream_t *ctx, const uint8_t *data, size_t len, void *usrptr)
+{
+    float_sink_t *sink = (float_sink_t *)usrptr;
+    (void)ctx;
+
+    TEST_ASSERT_TRUE_MESSAGE(sink->len + len <= sizeof(sink->bytes), "sink overflow");
+    memcpy(sink->bytes + sink->len, data, len);
+    sink->len += len;
+}
+
+/* Call one of the four entry points that write a float payload. The generic ones
+ * get an address no float may have, since they take a void pointer. */
+static sofab_ret_t _write_floats (
+    sofab_ostream_t *ctx, const uint8_t *image, size_t width, int32_t count, int array, int generic)
+{
+    static union { float f32[FLOAT_CASES_MAX]; double f64[FLOAT_CASES_MAX]; uint8_t raw[8 * FLOAT_CASES_MAX + 1]; } mem;
+    size_t len = width * (size_t)count;
+
+    if (generic)
+    {
+        sofab_fixlentype_t type = (width == 4) ? SOFAB_FIXLENTYPE_FP32 : SOFAB_FIXLENTYPE_FP64;
+
+        memcpy(mem.raw + 1, image, len);
+        return array
+            ? sofab_ostream_write_array_of_fixlen(ctx, 1, mem.raw + 1, count, (int32_t)width, type)
+            : sofab_ostream_write_fixlen(ctx, 1, mem.raw + 1, (int32_t)width, type);
+    }
+
+    memcpy(mem.raw, image, len);
+#if !defined(SOFAB_DISABLE_FP64_SUPPORT)
+    if (width == 8)
+    {
+        return array
+            ? sofab_ostream_write_array_of_fp64(ctx, 1, mem.f64, count)
+            : sofab_ostream_write_fp64(ctx, 1, mem.f64[0]);
+    }
 #endif
+    return array
+        ? sofab_ostream_write_array_of_fp32(ctx, 1, mem.f32, count)
+        : sofab_ostream_write_fp32(ctx, 1, mem.f32[0]);
+}
+
+/* Write the values one-shot, into a buffer that is exactly large enough, into one
+ * that is a byte short, and through the smallest buffer a sink may have. */
+static void _check_floats (const float_case_t *cases, int32_t count, size_t width, int array)
+{
+    uint8_t image[8 * FLOAT_CASES_MAX];
+    uint8_t expected[8 * FLOAT_CASES_MAX + 3];
+    size_t len = 0;
+
+    TEST_ASSERT_TRUE_MESSAGE(count <= FLOAT_CASES_MAX, "too many cases");
+
+    expected[len++] = array ? 0x0D : 0x0A;             /* id 1, FIXLENARRAY or FIXLEN */
+    if (array)
+    {
+        expected[len++] = (uint8_t)count;
+    }
+    expected[len++] = (width == 4) ? 0x20 : 0x41;      /* fixlen_word: width and subtype */
+    for (int32_t i = 0; i < count; i++)
+    {
+        _store_float(image + (size_t)i * width, cases[i].value, width);
+        len += _append_le(expected + len, cases[i].wire, width);
+    }
+
+    for (int generic = 0; generic <= 1; generic++)
+    {
+        sofab_ostream_t ctx;
+        uint8_t buffer[sizeof(expected)];
+        uint8_t tiny[SOFAB_MIN_OUTPUT_BUFFER];
+        float_sink_t sink = { {0}, 0 };
+
+        memset(buffer, 0x55, sizeof(buffer));
+        sofab_ostream_init(&ctx, buffer, len, 0, NULL, NULL);
+        TEST_ASSERT_EQUAL_MESSAGE(SOFAB_RET_OK,
+            _write_floats(&ctx, image, width, count, array, generic), "write failed");
+        TEST_ASSERT_EQUAL_size_t_MESSAGE(len, sofab_ostream_bytes_used(&ctx), "length differs");
+        TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(expected, buffer, len, "wire bytes differ");
+
+        sofab_ostream_init(&ctx, buffer, len - 1, 0, NULL, NULL);
+        TEST_ASSERT_EQUAL_MESSAGE(SOFAB_RET_E_BUFFER_FULL,
+            _write_floats(&ctx, image, width, count, array, generic), "overflow not reported");
+
+        sofab_ostream_init(&ctx, tiny, sizeof(tiny), 0, _float_sink, &sink);
+        TEST_ASSERT_EQUAL_MESSAGE(SOFAB_RET_OK,
+            _write_floats(&ctx, image, width, count, array, generic), "streamed write failed");
+        sofab_ostream_flush(&ctx);
+        TEST_ASSERT_EQUAL_size_t_MESSAGE(len, sink.len, "streamed length differs");
+        TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(expected, sink.bytes, len, "streamed bytes differ");
+    }
+}
+
+static void test_write_fp32_canonical_nan (void)
+{
+    const int32_t count = sizeof(_fp32_cases) / sizeof(_fp32_cases[0]);
+
+    for (int32_t i = 0; i < count; i++)
+    {
+        _check_floats(&_fp32_cases[i], 1, 4, 0);
+        _check_floats(&_fp32_cases[i], 1, 4, 1);
+    }
+    /* All of them in one array: a NaN must not reach its neighbours. */
+    _check_floats(_fp32_cases, count, 4, 1);
+}
+
+static void test_write_fp64_canonical_nan (void)
+{
+#if !defined(SOFAB_DISABLE_FP64_SUPPORT)
+    const int32_t count = sizeof(_fp64_cases) / sizeof(_fp64_cases[0]);
+
+    for (int32_t i = 0; i < count; i++)
+    {
+        _check_floats(&_fp64_cases[i], 1, 8, 0);
+        _check_floats(&_fp64_cases[i], 1, 8, 1);
+    }
+    _check_floats(_fp64_cases, count, 8, 1);
+#endif
+}
+
+/* Only a float is normalized: a string or a blob that has the length and the
+ * bytes of a NaN is written as it is. */
+static void test_write_nan_bytes_in_string_and_blob (void)
+{
+    static const uint8_t nan32[] = {0x01, 0x00, 0x80, 0x7F};
+    static const uint8_t nan64[] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0xF1, 0xFF};
+    static const char text[] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x7F, 0x7F, 0x00};
+    sofab_ostream_t ctx;
+    uint8_t buffer[32];
+
+    sofab_ostream_init(&ctx, buffer, sizeof(buffer), 0, NULL, NULL);
+    TEST_ASSERT_EQUAL(SOFAB_RET_OK, sofab_ostream_write_blob(&ctx, 1, nan32, sizeof(nan32)));
+    TEST_ASSERT_EQUAL(SOFAB_RET_OK, sofab_ostream_write_blob(&ctx, 2, nan64, sizeof(nan64)));
+    TEST_ASSERT_EQUAL(SOFAB_RET_OK, sofab_ostream_write_string(&ctx, 3, text));
+
+    const uint8_t expected[] = {
+        0x0A, 0x23, 0x01, 0x00, 0x80, 0x7F,
+        0x12, 0x43, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0xF1, 0xFF,
+        0x1A, 0x42, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x7F, 0x7F};
+    TEST_ASSERT_EQUAL_size_t(sizeof(expected), sofab_ostream_bytes_used(&ctx));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, buffer, sizeof(expected));
 }
 
 static void test_write_nested_sequence (void)
@@ -2179,6 +2378,9 @@ int test_ostream_main (void)
     RUN_TEST(test_write_array_of_fp32_specials);
     RUN_TEST(test_write_array_of_fp64);
     RUN_TEST(test_write_array_of_fp64_specials);
+    RUN_TEST(test_write_fp32_canonical_nan);
+    RUN_TEST(test_write_fp64_canonical_nan);
+    RUN_TEST(test_write_nan_bytes_in_string_and_blob);
 
     RUN_TEST(test_write_nested_sequence);
     RUN_TEST(test_eager_sequence_without_content_still_frames);

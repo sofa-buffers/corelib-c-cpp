@@ -7,12 +7,14 @@
  * into every generated header.
  *
  * A generated encoder omits a field iff its value equals its declared default
- * (MESSAGE_SPEC §2), and floats round-trip bit for bit (CORELIB_PLAN §4.6).
- * "Equals" for a float array is therefore a comparison of IEEE-754 bit
- * patterns, never of values: `-0.0` differs from `+0.0`, and a NaN equals
- * another NaN only when every bit, payload included, is identical. The
- * container `operator==` (an elementwise IEEE `==`) gets both wrong and would
- * drop a `-0.0` element that has to reach the wire.
+ * (MESSAGE_SPEC §2), and floats other than NaN round-trip bit for bit
+ * (CORELIB_PLAN §4.6). "Equals" for a float array is therefore a comparison of
+ * IEEE-754 bit patterns, never of values: `-0.0` differs from `+0.0`, and a NaN
+ * equals another NaN only when every bit, payload included, is identical. That
+ * is stricter than the wire, which has one NaN, and harmless: a schema default
+ * is always finite, so no NaN ever equals one. The container `operator==` (an
+ * elementwise IEEE `==`) gets both wrong and would drop a `-0.0` element that has
+ * to reach the wire.
  *
  * The helper is header-only, inline and stateless: a translation unit that
  * does not call it pays 0 bytes, and the C library is untouched.

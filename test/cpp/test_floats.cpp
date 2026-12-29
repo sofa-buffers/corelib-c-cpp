@@ -5,10 +5,10 @@
  * SPDX-License-Identifier: MIT
  *
  * The generated encoder omits a field iff it equals its default, and floats
- * round-trip bit for bit (CORELIB_PLAN §4.6), so "equals" is a comparison of
- * IEEE-754 bit patterns. Nothing on the wire shows an array compared by value
- * instead: the shared vectors carry the bytes, not the omission decision. The
- * -0.0 / NaN cases are therefore pinned here.
+ * other than NaN round-trip bit for bit (CORELIB_PLAN §4.6), so "equals" is a
+ * comparison of IEEE-754 bit patterns. Nothing on the wire shows an array
+ * compared by value instead: the shared vectors carry the bytes, not the
+ * omission decision. The -0.0 / NaN cases are therefore pinned here.
  */
 
 #include "sofab/sofab.hpp"

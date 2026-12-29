@@ -1078,8 +1078,8 @@ static void emit_all(FILE *o)
         static const double a[] = {1.0, 2.0, 3.0, -DBL_MAX, DBL_MAX};
         EMIT(o, "array_fp64", "array/float", "Array of fp64.", op_arr(&l, K_ARR_FP64, 0, a, 5));
     }
-    /* NaN is intentionally excluded: its bit pattern is not portable across
-     * architectures (the C test checks NaN separately for the same reason). */
+    /* NaN is intentionally excluded: JSON has no notation for it. The C tests
+     * cover it on their own (the canonical NaN in test_ostream.c). */
     {
         static const float a[] = {0.0f, -0.0f, INFINITY, -INFINITY};
         EMIT(o, "array_fp32_specials", "array/float",

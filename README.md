@@ -139,6 +139,11 @@ sofab_ostream_write_string(&os, 3, "hi");
 size_t used = sofab_ostream_bytes_used(&os);   /* buf[0..used] holds the message */
 ```
 
+A `float` or `double` is written with its exact bits, `-0.0` and the infinities
+included. The one exception is `NaN`: whatever its sign or payload, it goes out as
+`0x7FC00000` or `0x7FF8000000000000`, so a `NaN` always has the same bytes. Decoding
+accepts every `NaN`.
+
 ### Serialize stream
 
 For a message larger than the buffer, pass a flush callback. It fires whenever the
@@ -536,13 +541,13 @@ with `-DSOFAB_DISABLE_LAZY_SEQ_SUPPORT=ON`:
 
 | Workload | default | `SOFAB_DISABLE_LAZY_SEQ_SUPPORT` | delta |
 | - | -: | -: | -: |
-| encode: typical message | 966 Ir/op | 960 Ir/op | **+6 Ir/op (+0.6 %)** |
-| encode: composite | 16 164 Ir/op | 16 069 Ir/op | +95 Ir/op (+0.6 %) |
-| encode: u64 array (1000) | 125 999 Ir/op | 125 998 Ir/op | +1 Ir/op (+0.001 %) |
+| encode: typical message | 1 046 Ir/op | 1 040 Ir/op | **+6 Ir/op (+0.6 %)** |
+| encode: composite | 17 465 Ir/op | 17 372 Ir/op | +93 Ir/op (+0.5 %) |
+| encode: u64 array (1000) | 126 002 Ir/op | 126 001 Ir/op | +1 Ir/op (+0.001 %) |
 | decode: typical message | 2 165 Ir/op | 2 165 Ir/op | none |
 
 The cost is per *field header*, so a message of many small fields feels it and one
-of few wide ones does not; decoding is untouched. With the 276&nbsp;B of ARMv6-m
+of few wide ones does not; decoding is untouched. With the 278&nbsp;B of ARMv6-m
 `.text` and 36&nbsp;B of per-stream RAM under [Footprint](#footprint), that is the
 whole price, and `SOFAB_DISABLE_LAZY_SEQ_SUPPORT` takes all of it back for a build
 that only uses the descriptor-driven encoder.
@@ -816,10 +821,10 @@ measured ±0&nbsp;B or worse.
 
 | Architecture | .text | .data | .bss |
 | - | - | - | - |
-| ARMv6-m | ~3.8KB | 0.0KB | 0.0KB |
-| ARMv7-m+fp.dp | ~3.8KB | 0.0KB | 0.0KB |
-| RV32IMC | ~4.9KB | 0.0KB | 0.0KB |
-| atmega8 | ~7.4KB | 0.0KB | 0.0KB |
+| ARMv6-m | ~4.0KB | 0.0KB | 0.0KB |
+| ARMv7-m+fp.dp | ~4.0KB | 0.0KB | 0.0KB |
+| RV32IMC | ~5.1KB | 0.0KB | 0.0KB |
+| atmega8 | ~7.5KB | 0.0KB | 0.0KB |
 
 **Full configuration, strict UTF-8 on** — the only rows where the validator
 (`utf8.c`) is compiled in. The delta over *Full* above is its entire
@@ -827,15 +832,15 @@ measured ±0&nbsp;B or worse.
 
 | Architecture | .text | .data | .bss |
 | - | - | - | - |
-| ARMv6-m | ~4.1KB | 0.0KB | 0.0KB |
-| ARMv7-m+fp.dp | ~4.0KB | 0.0KB | 0.0KB |
-| RV32IMC | ~5.2KB | 0.0KB | 0.0KB |
-| atmega8 | ~7.8KB | 0.0KB | 0.0KB |
+| ARMv6-m | ~4.3KB | 0.0KB | 0.0KB |
+| ARMv7-m+fp.dp | ~4.2KB | 0.0KB | 0.0KB |
+| RV32IMC | ~5.4KB | 0.0KB | 0.0KB |
+| atmega8 | ~7.9KB | 0.0KB | 0.0KB |
 
 The [hold-back framing](#sequence-framing-and-the-hold-back-window) is part of
-those *Full* rows: 276&nbsp;B on ARMv6-m, 398&nbsp;B on atmega8. A pure-C consumer
+those *Full* rows: 278&nbsp;B on ARMv6-m, 404&nbsp;B on atmega8. A pure-C consumer
 encoding only through `sofab_object_encode()` takes it back out with
-`SOFAB_DISABLE_LAZY_SEQ_SUPPORT` — ARMv6-m returns to 3662&nbsp;B, `sofab_ostream_t`
+`SOFAB_DISABLE_LAZY_SEQ_SUPPORT` — ARMv6-m returns to 3848&nbsp;B, `sofab_ostream_t`
 shrinks from 56&nbsp;B to 20&nbsp;B per stream, and a typical encode drops
 6&nbsp;Ir/op. The *Minimal* rows below disable sequences outright and are
 unaffected.
@@ -872,19 +877,19 @@ same [`tools/footprint.sh`](tools/footprint.sh):
 
 | Switch | `.text` | delta |
 | - | -: | -: |
-| *(full, the baseline)* | 3938&nbsp;B | — |
-| `SOFAB_DISABLE_OBJECT_API` | 2282&nbsp;B | **−1656&nbsp;B** |
-| `SOFAB_DISABLE_ARRAY_SUPPORT` | 2972&nbsp;B | **−966&nbsp;B** |
-| `SOFAB_DISABLE_SEQUENCE_SUPPORT` | 3002&nbsp;B | −936&nbsp;B |
-| `SOFAB_DISABLE_FIXLEN_SUPPORT` | 3152&nbsp;B | −786&nbsp;B |
-| `SOFAB_DISABLE_INT64_SUPPORT` | 3624&nbsp;B | −314&nbsp;B |
-| `SOFAB_DISABLE_LAZY_SEQ_SUPPORT` | 3662&nbsp;B | −276&nbsp;B |
-| `SOFAB_DISABLE_INTEGER_OVERFLOW_CHECK` | 3864&nbsp;B | −74&nbsp;B |
-| `SOFAB_DISABLE_FP64_SUPPORT` | 3896&nbsp;B | −42&nbsp;B |
-| `SOFAB_OBJECT_DESCR_PROFILE=…_BIG` | 3940&nbsp;B | +2&nbsp;B |
-| `SOFAB_OBJECT_DESCR_PROFILE=…_SMALL` | 3954&nbsp;B | +16&nbsp;B |
-| `SOFAB_ENABLE_SKIP_COUNTER` | 3956&nbsp;B | +18&nbsp;B |
-| `SOFAB_ENABLE_STRICT_UTF8` | 4184&nbsp;B | +246&nbsp;B |
+| *(full, the baseline)* | 4126&nbsp;B | — |
+| `SOFAB_DISABLE_OBJECT_API` | 2352&nbsp;B | **−1774&nbsp;B** |
+| `SOFAB_DISABLE_SEQUENCE_SUPPORT` | 3098&nbsp;B | **−1028&nbsp;B** |
+| `SOFAB_DISABLE_ARRAY_SUPPORT` | 3144&nbsp;B | −982&nbsp;B |
+| `SOFAB_DISABLE_FIXLEN_SUPPORT` | 3262&nbsp;B | −864&nbsp;B |
+| `SOFAB_DISABLE_INT64_SUPPORT` | 3828&nbsp;B | −298&nbsp;B |
+| `SOFAB_DISABLE_LAZY_SEQ_SUPPORT` | 3848&nbsp;B | −278&nbsp;B |
+| `SOFAB_DISABLE_FP64_SUPPORT` | 4046&nbsp;B | −80&nbsp;B |
+| `SOFAB_DISABLE_INTEGER_OVERFLOW_CHECK` | 4052&nbsp;B | −74&nbsp;B |
+| `SOFAB_OBJECT_DESCR_PROFILE=…_BIG` | 4128&nbsp;B | +2&nbsp;B |
+| `SOFAB_OBJECT_DESCR_PROFILE=…_SMALL` | 4142&nbsp;B | +16&nbsp;B |
+| `SOFAB_ENABLE_SKIP_COUNTER` | 4144&nbsp;B | +18&nbsp;B |
+| `SOFAB_ENABLE_STRICT_UTF8` | 4392&nbsp;B | +266&nbsp;B |
 
 Three rows need a word:
 
@@ -975,11 +980,11 @@ column is the reading published in
 
 | Workload | C (this) | C++ wrapper (this) | `corelib-cpp` |
 | - | -: | -: | -: |
-| encode: u64 array (1000) | 125 999 | 126 028 | **35 033** |
-| encode: typical message | 966 | 1 063 | **204** |
-| encode: blob 1MB one-shot | 10 000 162 | 10 000 191 | **1 000 026** |
-| encode: blob 1MB streaming | **10 004 819** | 10 009 790 | 13 009 117 |
-| encode: composite | 16 164 | 16 501 | **11 494** |
+| encode: u64 array (1000) | 126 002 | 126 031 | **35 033** |
+| encode: typical message | 1 046 | 1 142 | **204** |
+| encode: blob 1MB one-shot | 10 000 185 | 10 000 214 | **1 000 026** |
+| encode: blob 1MB streaming | **10 004 842** | 10 009 813 | 13 009 117 |
+| encode: composite | 17 465 | 17 802 | **11 494** |
 | decode: u64 array (1000) | 303 434 | 303 438 | **41 852** |
 | decode: typical message | 2 165 | 2 167 | **1 425** |
 | decode: blob 1MB | 25 011 325 | 25 011 332 | **284 314** |
