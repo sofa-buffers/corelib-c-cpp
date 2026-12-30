@@ -19,6 +19,7 @@
 #include <initializer_list>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 /* helpers ********************************************************************/
@@ -449,26 +450,25 @@ namespace
 {
 
 //! The row read for array<array<string>>, row `count: 3`, element `maxlen: 8`,
-//! in inline storage. The inner collector is static for the same reason every
-//! collector here is: the deferred C decoder uses it after this call returns.
-struct FixedStrRow
+//! in inline storage. The inner collector lives in the reader, because the
+//! deferred C decoder uses it after this call returns.
+struct FixedStrRow : sofab::RowState<sofab::FixedStringSeq<sofab::InlineVector<sofab::FixedString<8>, 3>>>
 {
     static constexpr sofab::Wire wire() noexcept { return sofab::Wire::SequenceStart; }
     void operator()(sofab::IStreamImpl &is, sofab::InlineVector<sofab::FixedString<8>, 3> &row,
-                    size_t) const noexcept
+                    size_t) noexcept
     {
-        static sofab::FixedStringSeq<sofab::InlineVector<sofab::FixedString<8>, 3>> c;
-        is.readSequence(c, row);
+        is.readSequence(state.use<sofab::FixedStringSeq<sofab::InlineVector<sofab::FixedString<8>, 3>>>(), row);
     }
 };
 
 //! The same row in growable storage.
-struct DynStrRow
+struct DynStrRow : sofab::RowState<sofab::StringSeq>
 {
     static constexpr sofab::Wire wire() noexcept { return sofab::Wire::SequenceStart; }
-    void operator()(sofab::IStreamImpl &is, std::vector<std::string> &row, size_t) const noexcept
+    void operator()(sofab::IStreamImpl &is, std::vector<std::string> &row, size_t) noexcept
     {
-        static sofab::StringSeq c;
+        auto &c = state.use<sofab::StringSeq>();
         c.cap = 3;
         c.elemMax = 8;
         is.readSequence(c, row);
@@ -512,7 +512,7 @@ TEST_CASE("RowSeq: the row wire type is the reader's")
     static_assert(sofab::RowSeq<std::vector<std::vector<uint8_t>>, ByteRow>::elemWire
                   == static_cast<int>(sofab::Wire::ArrayUnsigned));
     // A stateless reader costs the collector nothing.
-    static_assert(sizeof(sofab::FixedRowSeq<InlineStrRows, FixedStrRow>)
+    static_assert(sizeof(sofab::FixedRowSeq<InlineStrRows, sofab::RowState<>>)
                   == sizeof(sofab::FixedMessageSeq<sofab::InlineVector<Point, 2>>));
     SUCCEED("compile-time only");
 }
@@ -713,4 +713,161 @@ TEST_CASE("RowSeq: a second occurrence of the field replaces the array")
     REQUIRE(in.feed(os.data(), os.bytesUsed()).ok());
     REQUIRE(in->out.size() == 1);
     REQUIRE(in->out[0] == std::vector<std::string>{"z"});
+}
+
+/* SeqState: decoders of one message type are independent *********************/
+
+namespace
+{
+
+//! Arrays of every collector kind, all read through one SeqState.
+struct Arrays final : sofab::IStreamMessage
+{
+    using Row     = sofab::InlineVector<sofab::FixedString<8>, 3>;
+    using Rows    = sofab::InlineVector<Row, 2>;
+    using Points  = sofab::InlineVector<Point, 3>;
+    using DynRows = std::vector<std::vector<std::string>>;
+
+    Row names;
+    Rows rows;
+    Points points;
+    std::vector<std::string> dynNames;
+    DynRows dynRows;
+
+    void deserialize(sofab::IStreamImpl &is, sofab::id id, size_t, size_t) noexcept override
+    {
+        switch (id)
+        {
+            case 0: is.readSequence(state.use<sofab::FixedStringSeq<Row>>(), names); break;
+            case 1: is.readSequence(state.use<sofab::FixedRowSeq<Rows, FixedStrRow>>(), rows); break;
+            case 2: is.readSequence(state.use<sofab::FixedMessageSeq<Points>>(), points); break;
+            case 3:
+            {
+                auto &c = state.use<sofab::StringSeq>();
+                c.cap = 3;
+                c.elemMax = 8;
+                is.readSequence(c, dynNames);
+                break;
+            }
+            case 4: is.readSequence(state.use<sofab::RowSeq<DynRows, DynStrRow, 2>>(), dynRows); break;
+            default: break;
+        }
+    }
+
+    // The two row collectors are named by size, as generated code names them.
+    sofab::SeqState<sofab::FixedStringSeq<Row>,
+                    sofab::FixedRowSeq<Rows, sofab::RowState<sofab::FixedStringSeq<Row>>>,
+                    sofab::FixedMessageSeq<Points>,
+                    sofab::StringSeq,
+                    sofab::RowSeq<DynRows, sofab::RowState<sofab::StringSeq>, 2>> state;
+};
+
+//! Write an @ref Arrays whose every value starts with @p c.
+std::vector<uint8_t> arraysOf(char c)
+{
+    const std::string a{c, '1'}, b{c, '2'}, d{c, '3'};
+    sofab::OStream os{512};
+    os.sequenceBeginLazy(0);
+    os.write(0, a).write(1, b).write(2, d);
+    os.sequenceEnd();
+    os.sequenceBeginLazy(1);
+    writeStrRow(os, 0, {a, b});
+    writeStrRow(os, 1, {d, a});
+    os.sequenceEnd();
+    os.sequenceBeginLazy(2);
+    for (uint32_t i = 0; i < 3; i++)
+    {
+        os.sequenceBeginLazy(i);
+        os.write(0, uint32_t(c)).write(1, i + 1);
+        os.sequenceEnd();
+    }
+    os.sequenceEnd();
+    os.sequenceBeginLazy(3);
+    os.write(0, a).write(1, d);
+    os.sequenceEnd();
+    os.sequenceBeginLazy(4);
+    writeStrRow(os, 0, {d, b});
+    writeStrRow(os, 1, {a});
+    os.sequenceEnd();
+    return {os.data(), os.data() + os.bytesUsed()};
+}
+
+//! Whether @p m is what @ref arraysOf wrote for @p c.
+bool holds(const Arrays &m, char c)
+{
+    const std::string a{c, '1'}, b{c, '2'}, d{c, '3'};
+    const auto same = [](const Arrays::Row &row, std::initializer_list<std::string> want)
+    {
+        if (row.size() != want.size()) return false;
+        size_t i = 0;
+        for (const auto &w : want)
+        {
+            if (std::string_view(row[i].data(), row[i].size()) != w) return false;
+            i++;
+        }
+        return true;
+    };
+    return same(m.names, {a, b, d})
+        && m.rows.size() == 2 && same(m.rows[0], {a, b}) && same(m.rows[1], {d, a})
+        && m.points.size() == 3 && m.points[0] == pt(uint32_t(c), 1)
+        && m.points[1] == pt(uint32_t(c), 2) && m.points[2] == pt(uint32_t(c), 3)
+        && m.dynNames == std::vector<std::string>{a, d}
+        && m.dynRows == Arrays::DynRows{{d, b}, {a}};
+}
+
+} // namespace
+
+TEST_CASE("SeqState: two decoders of one type do not disturb each other")
+{
+    const auto a = arraysOf('a'), b = arraysOf('b');
+
+    // Stop the first decoder at every byte, in every array and row, and run part
+    // of the second one or all of it before the first goes on.
+    for (size_t cut = 0; cut <= a.size(); cut++)
+    {
+        CAPTURE(cut);
+        for (const size_t other : {cut, b.size()})
+        {
+            Arrays ma, mb;
+            sofab::IStreamInto<Arrays> ia{ma}, ib{mb};
+            (void)ia.feed(a.data(), cut);
+            (void)ib.feed(b.data(), other);
+            REQUIRE(ia.feed(a.data() + cut, a.size() - cut).ok());
+            REQUIRE(ib.feed(b.data() + other, b.size() - other).ok());
+            REQUIRE(holds(ma, 'a'));
+            REQUIRE(holds(mb, 'b'));
+        }
+    }
+}
+
+TEST_CASE("SeqState: a copy of a message decodes on its own")
+{
+    const auto a = arraysOf('a'), b = arraysOf('b');
+    Arrays ma;
+    REQUIRE(sofab::IStreamInto<Arrays>{ma}.feed(a.data(), a.size()).ok());
+
+    Arrays mb{ma};
+    REQUIRE(sofab::IStreamInto<Arrays>{mb}.feed(b.data(), b.size()).ok());
+    REQUIRE(holds(ma, 'a'));
+    REQUIRE(holds(mb, 'b'));
+
+    ma = mb;
+    REQUIRE(sofab::IStreamInto<Arrays>{ma}.feed(a.data(), a.size()).ok());
+    REQUIRE(holds(ma, 'a'));
+}
+
+TEST_CASE("SeqState: room for the largest collector, and no more")
+{
+    using Row   = sofab::InlineVector<sofab::FixedString<8>, 3>;
+    using Rows  = sofab::InlineVector<Row, 2>;
+    using Names = sofab::FixedStringSeq<Row>;
+    using Real  = sofab::FixedRowSeq<Rows, FixedStrRow>;
+    using Sized = sofab::FixedRowSeq<Rows, sofab::RowState<Names>>;
+
+    STATIC_REQUIRE(sizeof(sofab::SeqState<Names>) == sizeof(Names));
+    STATIC_REQUIRE(sizeof(sofab::SeqState<Names, Real>) == sizeof(Real));
+    STATIC_REQUIRE(sizeof(Real) == sizeof(Sized));
+    STATIC_REQUIRE(sizeof(sofab::RowSeq<std::vector<std::vector<uint8_t>>, ByteRow, 2>)
+                == sizeof(sofab::RowSeq<std::vector<std::vector<uint8_t>>, sofab::RowState<>, 2>));
+    STATIC_REQUIRE(std::is_trivially_destructible_v<sofab::SeqState<Real>>);
 }

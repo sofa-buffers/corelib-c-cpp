@@ -37,6 +37,7 @@
 #include "sofab/sofab.hpp"
 
 #include <cstddef>
+#include <new>
 #include <type_traits>
 
 /* types **********************************************************************/
@@ -125,6 +126,131 @@ namespace sofab
                 return -1;
             }
         }();
+
+    /*!
+     * @brief Room for one collector, for the array a message is reading.
+     *
+     * @ref IStreamImpl::readSequence keeps a pointer to its collector, and the
+     * decoder uses it until the array ends, possibly several @c feed calls
+     * later. A local variable is gone by then, and a @c static one is shared by
+     * every decoder of the program, so two of them running at the same time
+     * overwrite each other. The collector therefore belongs to the message that
+     * is being read:
+     *
+     * ```cpp
+     * struct Names : sofab::Message {
+     *     using List = sofab::InlineVector<sofab::FixedString<16>, 3>;
+     *     List names;
+     *
+     *     void deserialize(sofab::IStreamImpl &is, sofab::id id, size_t, size_t) noexcept override {
+     *         if (id == 1) is.readSequence(state.use<sofab::FixedStringSeq<List>>(), names);
+     *     }
+     *
+     * private:
+     *     sofab::SeqState<sofab::FixedStringSeq<List>> state;
+     * };
+     * ```
+     *
+     * One is enough for all arrays of a message, because its fields arrive one
+     * after the other: name the collector of each array, and the room is that of
+     * the largest. An array of arrays needs one more per level, which goes into
+     * the row read (@ref RowState).
+     *
+     * It holds nothing between two arrays, so a copy of the message copies
+     * nothing of it.
+     *
+     * @tparam Collectors The collectors @ref use may be asked for.
+     */
+    template <typename... Collectors>
+    class SeqState
+    {
+        static_assert(sizeof...(Collectors) > 0, "SeqState needs at least one collector type");
+
+        struct Largest
+        {
+            static constexpr size_t size() noexcept
+            {
+                size_t n = 0;
+                ((n = sizeof(Collectors) > n ? sizeof(Collectors) : n), ...);
+                return n;
+            }
+        };
+
+        alignas(Collectors...) std::byte room_[Largest::size()];
+
+    public:
+        /* Written out so that copying a message does not copy the room. */
+        SeqState() noexcept {}
+        SeqState(const SeqState &) noexcept {}
+        SeqState &operator=(const SeqState &) noexcept { return *this; }
+
+        /*!
+         * @brief A fresh collector of type @p C, in place of the previous one.
+         *
+         * Call it where the array's field is read. The reference is valid until
+         * the next call.
+         *
+         * @tparam C The collector: one of @p Collectors, or a type that needs no
+         *           more room than they do.
+         */
+        template <typename C>
+        [[nodiscard]] C &use() noexcept
+        {
+            static_assert(sizeof(C) <= sizeof(room_) && alignof(C) <= alignof(SeqState),
+                "this collector is not among the ones the SeqState has room for");
+            static_assert(std::is_trivially_destructible_v<C>,
+                "a collector is replaced without being destroyed");
+            return *::new (static_cast<void *>(room_)) C;
+        }
+    };
+
+    /*!
+     * @brief Base of a row read (the @c Reader of @ref FixedRowSeq and
+     *        @ref RowSeq) whose row needs a collector of its own.
+     *
+     * The row read lives in the collector of the outer array, and with it the
+     * @ref SeqState for the inner one, one level per nesting:
+     *
+     * ```cpp
+     * struct ReadRow : sofab::RowState<sofab::FixedStringSeq<Row>> {
+     *     static constexpr sofab::Wire wire() noexcept { return sofab::Wire::SequenceStart; }
+     *     void operator()(sofab::IStreamImpl &is, Row &row, size_t) noexcept {
+     *         is.readSequence(state.use<sofab::FixedStringSeq<Row>>(), row);
+     *     }
+     * };
+     * ```
+     *
+     * The type also stands in for the row read where only the size counts, that
+     * is in the collector list of the outer @ref SeqState:
+     * `FixedRowSeq<Rows, RowState<FixedStringSeq<Row>>>` is as large as
+     * `FixedRowSeq<Rows, ReadRow>`. A row read without a collector of its own is
+     * represented by `RowState<>`. For that use only it has the two members a
+     * reader must have; both are hidden by those of the derived type.
+     *
+     * @tparam Collectors The collectors the row read uses, or none.
+     */
+    template <typename... Collectors>
+    struct RowState
+    {
+        SeqState<Collectors...> state; //!< Room for the inner array's collector.
+
+        /*! @cond */
+        static constexpr Wire wire() noexcept { return Wire::SequenceStart; }
+        template <typename Row>
+        void operator()(IStreamImpl &, Row &, size_t) noexcept {}
+        /*! @endcond */
+    };
+
+    /*! @brief Stands in for a row read that needs no collector. */
+    template <>
+    struct RowState<>
+    {
+        /*! @cond */
+        static constexpr Wire wire() noexcept { return Wire::SequenceStart; }
+        template <typename Row>
+        void operator()(IStreamImpl &, Row &, size_t) noexcept {}
+        /*! @endcond */
+    };
 
     /*!
      * @brief Collects a struct/union or nested-array wrapper sequence into
@@ -344,7 +470,8 @@ namespace sofab
      *                   - `void operator()(IStreamImpl &, Elem &, size_t count)`,
      *                     binding the row that was placed; @p count is the
      *                     element count the stream announced for it, as
-     *                     @ref IStreamImpl::readArray takes it.
+     *                     @ref IStreamImpl::readArray takes it. A row that is
+     *                     read through a collector derives from @ref RowState.
      *
      *                   `wire()` is a function rather than a constant because a
      *                   local class — which is where generated code declares the

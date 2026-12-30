@@ -3402,6 +3402,9 @@ namespace sofab
          * happen for a field which turns out not to be a sequence at all.
          *
          * @param collector  Collector for the element type (e.g. @ref FixedStringSeq).
+         *                   Used until the array ends, so it must outlive that and
+         *                   must not be shared with another decoder: take it from a
+         *                   @ref SeqState member of the message.
          * @param out        Destination container; must outlive decoding.
          */
         template <typename C, typename Out>
