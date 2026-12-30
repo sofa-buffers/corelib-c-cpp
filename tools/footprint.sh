@@ -5,8 +5,9 @@
 # For each target architecture and each build configuration this builds only the
 # sofabuffers static library with -Os (matching the CI build jobs under
 # .github/workflows/build-gcc-*.yaml) and reports `size libsofabuffers.a`.
-# Because the C core never allocates, .data/.bss are always 0 and the whole cost
-# is .text (flash); the tables therefore track .text.
+# The C core has no static storage, so .data/.bss are expected to be 0 and the
+# whole cost is .text (flash). They are measured all the same, and a non-zero one
+# is printed in bytes: rounded to KB, a stray byte would read as 0.0KB.
 #
 # The configurations mirror the README:
 #   full            — everything on (ostream.c + istream.c + object.c)
@@ -139,7 +140,7 @@ SWITCHES=(
 )
 
 # ---------------------------------------------------------------------------
-# Build one (config, arch) pair and echo the .text byte count.
+# Build one (config, arch) pair and echo its "<.text> <.data> <.bss>" byte counts.
 # ---------------------------------------------------------------------------
 build_one() {
   local size_tool="$1" dir="$2" arch_args="$3"; shift 3
@@ -150,9 +151,16 @@ build_one() {
   cmake -S "${ROOT}" -B "${dir}" "${COMMON[@]}" ${arch_args} "$@" \
       >"${dir}.cmake.log" 2>&1
   cmake --build "${dir}" --target sofabuffers >"${dir}.build.log" 2>&1
-  # sum .text across every archive member (header row skipped; no totals line)
+  # sum each section across every archive member (header row skipped; no totals line)
   "${size_tool}" "${dir}/src/libsofabuffers.a" \
-    | awk 'NR>1 && $1 ~ /^[0-9]+$/ {t+=$1} END {print t+0}'
+    | awk 'NR>1 && $1 ~ /^[0-9]+$/ {t+=$1; d+=$2; b+=$3} END {print t+0, d+0, b+0}'
+}
+
+# ---------------------------------------------------------------------------
+# Format a .data/.bss byte count as a table cell.
+# ---------------------------------------------------------------------------
+static_cell() {
+  if (($1 == 0)); then echo "0.0KB"; else echo "$1&nbsp;B"; fi
 }
 
 # ---------------------------------------------------------------------------
@@ -161,9 +169,9 @@ main() {
   rm -rf "${BUILD_DIR}"
   mkdir -p "${BUILD_DIR}"
 
-  declare -A TEXT   # TEXT["cfgkey|label"] = bytes
+  declare -A TEXT DATA BSS   # each ["cfgkey|label"] = bytes
 
-  local cfgkey cfgname a label size_tool arch_args bytes dir
+  local cfgkey cfgname a label size_tool arch_args sizes bytes data bss dir
   for cfgkey in "${SOFAB_CONFIGS[@]}"; do
     cfgname="${CONFIG_TITLE[${cfgkey}]}"
     config_extra "${cfgkey}"
@@ -171,10 +179,15 @@ main() {
     for a in "${ARCHES[@]}"; do
       IFS='|' read -r label size_tool arch_args <<<"${a}"
       dir="${BUILD_DIR}/${cfgkey}-${label//[^A-Za-z0-9]/_}"
-      bytes="$(build_one "${size_tool}" "${dir}" "${arch_args}" "${CFG_EXTRA[@]}")"
+      # Assigned on its own line so that a failed build still trips `set -e`.
+      sizes="$(build_one "${size_tool}" "${dir}" "${arch_args}" "${CFG_EXTRA[@]}")"
+      read -r bytes data bss <<<"${sizes}"
       TEXT["${cfgkey}|${label}"]="${bytes}"
-      printf '   %-16s .text=%5s B  (~%.1fKB)\n' "${label}" "${bytes}" \
-        "$(awk "BEGIN{print ${bytes}/1024}")"
+      DATA["${cfgkey}|${label}"]="${data}"
+      BSS["${cfgkey}|${label}"]="${bss}"
+      printf '   %-16s .text=%5s B  (~%.1fKB)  .data=%s B  .bss=%s B\n' \
+        "${label}" "${bytes}" "$(awk "BEGIN{print ${bytes}/1024}")" \
+        "${data}" "${bss}"
     done
   done
 
@@ -193,7 +206,8 @@ main() {
     dir="${BUILD_DIR}/switch-${label//[^A-Za-z0-9]/_}"
     # sw_args holds exactly one argument, so it is passed quoted rather than
     # split — a switch that ever grows a space stays one argv element.
-    sw_bytes="$(build_one "arm-none-eabi-size" "${dir}" "${arm_args}" "${sw_args}")"
+    sizes="$(build_one "arm-none-eabi-size" "${dir}" "${arm_args}" "${sw_args}")"
+    read -r sw_bytes _ <<<"${sizes}"
     SWITCH_TEXT["${label}"]="${sw_bytes}"
     printf '   %-38s %6s B  (%+d B)\n' "${label}" "${sw_bytes}" \
       "$((sw_bytes - base))"
@@ -212,8 +226,10 @@ main() {
     for a in "${ARCHES[@]}"; do
       IFS='|' read -r label _ _ <<<"${a}"
       bytes="${TEXT["${cfgkey}|${label}"]}"
-      printf '| %s | ~%.1fKB | 0.0KB | 0.0KB |\n' "${label}" \
-        "$(awk "BEGIN{print ${bytes}/1024}")"
+      printf '| %s | ~%.1fKB | %s | %s |\n' "${label}" \
+        "$(awk "BEGIN{print ${bytes}/1024}")" \
+        "$(static_cell "${DATA["${cfgkey}|${label}"]}")" \
+        "$(static_cell "${BSS["${cfgkey}|${label}"]}")"
     done
   done
 
