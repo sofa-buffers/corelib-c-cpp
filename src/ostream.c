@@ -482,23 +482,6 @@ static sofab_ret_t _write_fixlen (
 
 //
 
-/* Stand-in for a zero-length buffer handed over as NULL.
- *
- * A (pointer, length) pair of (NULL, 0) is what std::vector<uint8_t>::data()
- * yields for an empty vector, and the generated C++ one-shot encode of a
- * FIELD-LESS message installs exactly that (generator#738): MESSAGE_SPEC §2
- * makes the all-default message the empty byte string, so a zero-length buffer
- * is the right size for it, and §5.1 already admits one ("a buffer installed
- * without a sink is subject to no minimum"). The two install functions below
- * therefore accept a null pointer at length 0 -- the same precondition every
- * other (pointer, length) pair in this API states -- and point the cursor here
- * rather than at NULL, so no pointer arithmetic in this file is ever performed
- * on a null pointer (undefined before C23, and -fsanitize=undefined reports
- * it). With buflen == 0 the cursor starts at the end of the buffer, so this
- * byte can never be read or written and every stream may share it.
- */
-static uint8_t _empty_buffer;
-
 extern void sofab_ostream_init (
     sofab_ostream_t *ctx, uint8_t *buffer, size_t buflen, size_t offset,
     sofab_ostream_flush_cb_t flush, void *usrptr)
@@ -546,7 +529,7 @@ extern void sofab_ostream_buffer_set	(
     sofab_ostream_t *ctx, uint8_t *buffer, size_t buflen, size_t offset)
 {
     assert(ctx != NULL);
-    assert(buflen == 0 || buffer != NULL);   /* see _empty_buffer above */
+    assert(buflen == 0 || buffer != NULL);   /* (NULL, 0) is accepted, see below */
     /* CORELIB_PLAN §5.1 binds SOFAB_MIN_OUTPUT_BUFFER to a buffer installed
      * *with* a sink, "and on no other" (§13). A buffer without one can be
      * arbitrarily small -- no flush can occur, so nothing can be split, and it
@@ -557,9 +540,21 @@ extern void sofab_ostream_buffer_set	(
     assert(offset <= buflen);
     assert(ctx->flush == NULL || buflen - offset >= SOFAB_MIN_OUTPUT_BUFFER);
 
+    /* A (pointer, length) pair of (NULL, 0) is what std::vector<uint8_t>::data()
+     * yields for an empty vector, and the generated C++ one-shot encode of a
+     * FIELD-LESS message installs exactly that (generator#738): MESSAGE_SPEC §2
+     * makes the all-default message the empty byte string, so a zero-length
+     * buffer is the right size for it, and §5.1 already admits one ("a buffer
+     * installed without a sink is subject to no minimum"). The cursor is pointed
+     * at the context rather than left at NULL, so no pointer arithmetic in this
+     * file is ever performed on a null pointer (undefined before C23, and
+     * -fsanitize=undefined reports it). Any valid address would do: with
+     * buflen == 0 the cursor starts at the end of the buffer, so nothing is ever
+     * read or written through it. The context is the one at hand that costs no
+     * static storage -- the core has no .data/.bss, and this keeps it so. */
     if (buffer == NULL)
     {
-        buffer = &_empty_buffer;
+        buffer = (uint8_t *)ctx;
     }
 
     ctx->buffer = buffer;
