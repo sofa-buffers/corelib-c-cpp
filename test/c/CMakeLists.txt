@@ -69,7 +69,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Generic")
     if(CMAKE_SYSTEM_PROCESSOR STREQUAL "avr")
         target_sources(sofabtest
             PRIVATE
-                ../../utils/avr/startup.c)
+                ../../utils/avr/sim.c)
+        # For simavr (utils/avr/run-sim.c): an atmega2560 with 64 KB of RAM.
+        target_link_options(sofabtest PRIVATE
+            -Wl,--wrap=main,--defsym=__DATA_REGION_LENGTH__=0xfe00,--defsym=__stack=0xffff)
 
     elseif(CMAKE_SYSTEM_PROCESSOR STREQUAL "rl78")
         target_sources(sofabtest

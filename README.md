@@ -47,7 +47,7 @@ library. Its heap-free part also compiles with `-fno-exceptions -fno-rtti`.
 | Cortex-M0/M3/M7/M23/M55 | arm-none-eabi | builds |
 | RISC-V 32 (rv32i, rv32imc, rv32ec) | riscv64-unknown-elf | builds |
 | RL78 | LLVM for RL78 | builds |
-| AVR / ATmega | avr-gcc | only by hand: the library builds, the tests do not run |
+| AVR / ATmega | avr-gcc | builds (ATmega8), runs the unit tests in simavr (ATmega2560) |
 
 ### Packaging
 
@@ -489,9 +489,9 @@ Instructions per operation, compiled with `-O3`; lower is better:
 |---|--:|--:|--:|
 | encode: u64 array (1000) | 126,002 | 126,031 | **35,033** |
 | encode: typical message | 1,053 | 1,131 | **203** |
-| encode: blob 1MB one-shot | 10,000,185 | 10,000,214 | **999,994** |
-| encode: blob 1MB streaming | 10,004,842 | 10,009,813 | **115,649** |
-| encode: composite | 17,546 | 17,883 | **11,428** |
+| encode: blob 1MB one-shot | 10,000,185 | 10,000,214 | **1,000,065** |
+| encode: blob 1MB streaming | 10,004,842 | 10,009,813 | **115,646** |
+| encode: composite | 17,546 | 17,883 | **11,361** |
 | decode: u64 array (1000) | 253,506 | 253,510 | **41,863** |
 | decode: typical message | 2,167 | 2,169 | **1,409** |
 | decode: blob 1MB | 17,011,315 | 17,011,322 | **313,682** |

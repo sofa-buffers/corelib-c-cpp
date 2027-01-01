@@ -143,8 +143,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     #
     # Guarded on the processor rather than the compiler because the flag is
     # AVR-only; CMAKE_SYSTEM_PROCESSOR is set by utils/avr/toolchain-avr.cmake.
-    # `naked` functions (utils/avr/startup.c) emit no prologue and are
-    # unaffected. Other architectures measured no gain from their equivalents:
+    # Other architectures measured no gain from their equivalents:
     # RISC-V -msave-restore wins 308 B in the archive but only 56 B in a linked
     # image, because the __riscv_save_*/__riscv_restore_* set costs 1284 B there,
     # and on ARMv6-m every comparable knob came out at ±0 B or worse.
