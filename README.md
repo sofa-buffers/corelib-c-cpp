@@ -311,7 +311,7 @@ disagree is a silent ABI mismatch, not a warning. Passing the macro through
 | `SOFAB_DISABLE_FIXLEN_SUPPORT` | CMake option | off | Drop fixed-length fields: floats, strings, and blobs |
 | `SOFAB_DISABLE_ARRAY_SUPPORT` | CMake option | off | Drop array fields (scalar arrays and fixed-length arrays) |
 | `SOFAB_DISABLE_SEQUENCE_SUPPORT` | CMake option | off | Drop nested sequence framing |
-| `SOFAB_DISABLE_LAZY_SEQ_SUPPORT` | CMake option | off | Drop the hold-back sequence openers (`..._begin_lazy` / `..._end_keep`) and the pending-run state in `sofab_ostream_t`. Takes back 276&nbsp;B of ARMv6-m `.text`, 36&nbsp;B of RAM per stream and 6&nbsp;Ir per typical encode — see [Sequence framing](#sequence-framing-and-the-hold-back-window); a pure-C consumer encoding through `sofab_object_encode()` never needs them. **Changes the `sofab_ostream_t` layout** (and is rejected by the C++ wrapper) |
+| `SOFAB_DISABLE_LAZY_SEQ_SUPPORT` | CMake option | off | Drop the hold-back sequence openers (`..._begin_lazy` / `..._end_keep`) and the pending-run state in `sofab_ostream_t`. Takes back 172&nbsp;B of ARMv6-m `.text`, 36&nbsp;B of RAM per stream and 14&nbsp;Ir per typical encode — see [Sequence framing](#sequence-framing-and-the-hold-back-window); a pure-C consumer encoding through `sofab_object_encode()` never needs them. **Changes the `sofab_ostream_t` layout** (and is rejected by the C++ wrapper) |
 | `SOFAB_DISABLE_FP64_SUPPORT` | CMake option | off | Drop 64-bit float (`fp64`); auto-defined where `double` is not 8 bytes |
 | `SOFAB_DISABLE_INT64_SUPPORT` | CMake option | off | Narrow scalar varints from 64-bit to 32-bit (drops the `u64`/`i64` helpers) |
 | `SOFAB_DISABLE_INTEGER_OVERFLOW_CHECK` | CMake option | off | Skip integer overflow checks when decoding (smaller/faster, less safe) |
@@ -541,13 +541,13 @@ with `-DSOFAB_DISABLE_LAZY_SEQ_SUPPORT=ON`:
 
 | Workload | default | `SOFAB_DISABLE_LAZY_SEQ_SUPPORT` | delta |
 | - | -: | -: | -: |
-| encode: typical message | 1 046 Ir/op | 1 040 Ir/op | **+6 Ir/op (+0.6 %)** |
-| encode: composite | 17 465 Ir/op | 17 372 Ir/op | +93 Ir/op (+0.5 %) |
-| encode: u64 array (1000) | 126 002 Ir/op | 126 001 Ir/op | +1 Ir/op (+0.001 %) |
-| decode: typical message | 2 165 Ir/op | 2 165 Ir/op | none |
+| encode: typical message | 1 053 Ir/op | 1 039 Ir/op | **+14 Ir/op (+1.3 %)** |
+| encode: composite | 17 546 Ir/op | 17 371 Ir/op | +175 Ir/op (+1.0 %) |
+| encode: u64 array (1000) | 126 002 Ir/op | 126 000 Ir/op | +2 Ir/op (+0.002 %) |
+| decode: typical message | 2 167 Ir/op | 2 167 Ir/op | none |
 
 The cost is per *field header*, so a message of many small fields feels it and one
-of few wide ones does not; decoding is untouched. With the 278&nbsp;B of ARMv6-m
+of few wide ones does not; decoding is untouched. With the 172&nbsp;B of ARMv6-m
 `.text` and 36&nbsp;B of per-stream RAM under [Footprint](#footprint), that is the
 whole price, and `SOFAB_DISABLE_LAZY_SEQ_SUPPORT` takes all of it back for a build
 that only uses the descriptor-driven encoder.
@@ -807,9 +807,9 @@ until the test image links again.
 
 The AVR rows carry one flag beyond `-Os`: `-mcall-prologues`, which routes every
 prologue and epilogue through libgcc's shared save/restore pair. It is worth
-1022&nbsp;B of the `atmega8` *Full* row and is applied by the top-level
+846&nbsp;B of the `atmega8` *Full* row and is applied by the top-level
 `CMakeLists.txt` for that processor only, so a hand-rolled AVR build without it
-measures about 1&nbsp;KB more. In a linked image it nets 912&nbsp;B — the shared
+measures that much more. In a linked image it nets 736&nbsp;B — the shared
 pair costs 110&nbsp;B once, which a firmware built with the same flag amortises.
 It buys flash with cycles, which is the trade this library makes on these parts.
 The equivalents elsewhere do not pay and are deliberately not set: RISC-V
@@ -821,28 +821,28 @@ measured ±0&nbsp;B or worse.
 
 | Architecture | .text | .data | .bss |
 | - | - | - | - |
-| ARMv6-m | ~4.0KB | 0.0KB | 0.0KB |
-| ARMv7-m+fp.dp | ~4.0KB | 0.0KB | 0.0KB |
-| RV32IMC | ~5.1KB | 0.0KB | 0.0KB |
-| atmega8 | ~7.5KB | 0.0KB | 0.0KB |
+| ARMv6-m | ~3.6KB | 0.0KB | 0.0KB |
+| ARMv7-m+fp.dp | ~3.6KB | 0.0KB | 0.0KB |
+| RV32IMC | ~4.6KB | 0.0KB | 0.0KB |
+| atmega8 | ~6.9KB | 0.0KB | 0.0KB |
 
 **Full configuration, strict UTF-8 on** — the only rows where the validator
 (`utf8.c`) is compiled in. The delta over *Full* above is its entire
-`.text`/`.rodata` cost (~0.2–0.5&nbsp;KB), which the default build does not pay:
+`.text`/`.rodata` cost (~0.2–0.4&nbsp;KB), which the default build does not pay:
 
 | Architecture | .text | .data | .bss |
 | - | - | - | - |
-| ARMv6-m | ~4.3KB | 0.0KB | 0.0KB |
-| ARMv7-m+fp.dp | ~4.2KB | 0.0KB | 0.0KB |
-| RV32IMC | ~5.4KB | 0.0KB | 0.0KB |
-| atmega8 | ~7.9KB | 0.0KB | 0.0KB |
+| ARMv6-m | ~3.9KB | 0.0KB | 0.0KB |
+| ARMv7-m+fp.dp | ~3.8KB | 0.0KB | 0.0KB |
+| RV32IMC | ~4.9KB | 0.0KB | 0.0KB |
+| atmega8 | ~7.3KB | 0.0KB | 0.0KB |
 
 The [hold-back framing](#sequence-framing-and-the-hold-back-window) is part of
-those *Full* rows: 278&nbsp;B on ARMv6-m, 404&nbsp;B on atmega8. A pure-C consumer
+those *Full* rows: 172&nbsp;B on ARMv6-m, 218&nbsp;B on atmega8. A pure-C consumer
 encoding only through `sofab_object_encode()` takes it back out with
-`SOFAB_DISABLE_LAZY_SEQ_SUPPORT` — ARMv6-m returns to 3842&nbsp;B, `sofab_ostream_t`
+`SOFAB_DISABLE_LAZY_SEQ_SUPPORT` — ARMv6-m returns to 3546&nbsp;B, `sofab_ostream_t`
 shrinks from 56&nbsp;B to 20&nbsp;B per stream, and a typical encode drops
-6&nbsp;Ir/op. The *Minimal* rows below disable sequences outright and are
+14&nbsp;Ir/op. The *Minimal* rows below disable sequences outright and are
 unaffected.
 
 **Minimal configuration** — `SOFAB_DISABLE_FIXLEN_SUPPORT`,
@@ -877,19 +877,19 @@ same [`tools/footprint.sh`](tools/footprint.sh):
 
 | Switch | `.text` | delta |
 | - | -: | -: |
-| *(full, the baseline)* | 4120&nbsp;B | — |
-| `SOFAB_DISABLE_OBJECT_API` | 2346&nbsp;B | **−1774&nbsp;B** |
-| `SOFAB_DISABLE_SEQUENCE_SUPPORT` | 3092&nbsp;B | **−1028&nbsp;B** |
-| `SOFAB_DISABLE_ARRAY_SUPPORT` | 3138&nbsp;B | −982&nbsp;B |
-| `SOFAB_DISABLE_FIXLEN_SUPPORT` | 3256&nbsp;B | −864&nbsp;B |
-| `SOFAB_DISABLE_INT64_SUPPORT` | 3822&nbsp;B | −298&nbsp;B |
-| `SOFAB_DISABLE_LAZY_SEQ_SUPPORT` | 3842&nbsp;B | −278&nbsp;B |
-| `SOFAB_DISABLE_FP64_SUPPORT` | 4040&nbsp;B | −80&nbsp;B |
-| `SOFAB_DISABLE_INTEGER_OVERFLOW_CHECK` | 4046&nbsp;B | −74&nbsp;B |
-| `SOFAB_OBJECT_DESCR_PROFILE=…_BIG` | 4122&nbsp;B | +2&nbsp;B |
-| `SOFAB_OBJECT_DESCR_PROFILE=…_SMALL` | 4136&nbsp;B | +16&nbsp;B |
-| `SOFAB_ENABLE_SKIP_COUNTER` | 4138&nbsp;B | +18&nbsp;B |
-| `SOFAB_ENABLE_STRICT_UTF8` | 4386&nbsp;B | +266&nbsp;B |
+| *(full, the baseline)* | 3718&nbsp;B | — |
+| `SOFAB_DISABLE_OBJECT_API` | 2078&nbsp;B | **−1640&nbsp;B** |
+| `SOFAB_DISABLE_SEQUENCE_SUPPORT` | 2782&nbsp;B | **−936&nbsp;B** |
+| `SOFAB_DISABLE_ARRAY_SUPPORT` | 2920&nbsp;B | −798&nbsp;B |
+| `SOFAB_DISABLE_FIXLEN_SUPPORT` | 2946&nbsp;B | −772&nbsp;B |
+| `SOFAB_DISABLE_INT64_SUPPORT` | 3420&nbsp;B | −298&nbsp;B |
+| `SOFAB_DISABLE_LAZY_SEQ_SUPPORT` | 3546&nbsp;B | −172&nbsp;B |
+| `SOFAB_DISABLE_FP64_SUPPORT` | 3638&nbsp;B | −80&nbsp;B |
+| `SOFAB_DISABLE_INTEGER_OVERFLOW_CHECK` | 3662&nbsp;B | −56&nbsp;B |
+| `SOFAB_OBJECT_DESCR_PROFILE=…_BIG` | 3726&nbsp;B | +8&nbsp;B |
+| `SOFAB_ENABLE_SKIP_COUNTER` | 3736&nbsp;B | +18&nbsp;B |
+| `SOFAB_OBJECT_DESCR_PROFILE=…_SMALL` | 3738&nbsp;B | +20&nbsp;B |
+| `SOFAB_ENABLE_STRICT_UTF8` | 3976&nbsp;B | +258&nbsp;B |
 
 Three rows need a word:
 
@@ -901,7 +901,7 @@ Three rows need a word:
   slightly bigger.** The profile sizes the descriptor members in **your** tables,
   which is where the saving lands; narrower members cost the library a few
   widening instructions. Choose it for the descriptors, not the corelib.
-- **`SOFAB_DISABLE_INTEGER_OVERFLOW_CHECK` buys 74&nbsp;B** by giving up a decode
+- **`SOFAB_DISABLE_INTEGER_OVERFLOW_CHECK` buys 56&nbsp;B** by giving up a decode
   safety check. It is in *Minimal* because that profile targets trusted,
   schema-bounded links; it is a poor trade on untrusted input.
 
@@ -981,21 +981,21 @@ column is the reading published in
 | Workload | C (this) | C++ wrapper (this) | `corelib-cpp` |
 | - | -: | -: | -: |
 | encode: u64 array (1000) | 126 002 | 126 031 | **35 033** |
-| encode: typical message | 1 046 | 1 142 | **204** |
+| encode: typical message | 1 053 | 1 131 | **204** |
 | encode: blob 1MB one-shot | 10 000 185 | 10 000 214 | **1 000 026** |
 | encode: blob 1MB streaming | **10 004 842** | 10 009 813 | 13 009 117 |
-| encode: composite | 17 465 | 17 802 | **11 494** |
-| decode: u64 array (1000) | 303 434 | 303 438 | **41 852** |
-| decode: typical message | 2 165 | 2 167 | **1 425** |
-| decode: blob 1MB | 25 011 325 | 25 011 332 | **284 314** |
-| decode: composite | 32 340 | 36 708 | **25 159** |
-| decode: composite skip-all | 25 570 | 25 573 | **8 373** |
+| encode: composite | 17 546 | 17 883 | **11 494** |
+| decode: u64 array (1000) | 253 506 | 253 510 | **41 852** |
+| decode: typical message | 2 167 | 2 169 | **1 425** |
+| decode: blob 1MB | 17 011 315 | 17 011 322 | **284 314** |
+| decode: composite | 26 532 | 30 900 | **25 159** |
+| decode: composite skip-all | 20 763 | 20 766 | **8 373** |
 
-`corelib-cpp` runs **1.3× to 88× fewer instructions**, widest where a payload
+`corelib-cpp` runs **1.05× to 60× fewer instructions**, widest where a payload
 moves in bulk: it establishes a varint window once and then moves whole 64-bit
 words, and its one-shot `blob` write is a `memcpy` at one instruction per byte,
 where this core pushes every payload byte through the same bounds-checked path
-(~10 instructions per byte encoding, ~25 decoding) and keeps per-field bookkeeping
+(~10 instructions per byte encoding, ~17 decoding) and keeps per-field bookkeeping
 for its deferred-copy contract. That contract is the point of this repo, so the
 gap is the deliberate trade.
 
