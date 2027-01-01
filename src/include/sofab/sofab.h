@@ -313,6 +313,29 @@ typedef int32_t sofab_signed_t;
 // #define SOFAB_DISABLE_ENCODE_BOUNDS
 
 /*!
+ * @brief Disable wrapper arrays in the object API.
+ *
+ * Removes arrays of @c string, @c blob, @c struct, @c union and @c array from
+ * @c object.c, for a schema that nests structs but has no such array. Structs,
+ * unions and native arrays are not affected, nor are the stream API and the C++
+ * wrapper. On the wire a wrapper array is an ordinary sequence, so a decoder
+ * cannot refuse one; the descriptor macros (@ref SOFAB_OBJECT_DESCR_SEQ and its
+ * sized forms) fail to compile instead. A received array in a field the
+ * descriptors do not know is skipped as always.
+ */
+// #define SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT
+
+/*!
+ * @brief Disable default values of wrapper arrays in the object API.
+ *
+ * For a schema that has arrays of @c string, @c blob or @c array, but none with a
+ * default: the arrays stay and start empty. A field with such a default (@ref
+ * SOFAB_OBJECT_FIELD_SEQUENCE_WITH_IMAGE) fails to compile. Implied by
+ * @c SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT.
+ */
+// #define SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS
+
+/*!
  * @brief Strict UTF-8 validation of @c string fields (default OFF — opt-in).
  *
  * A @c string payload is UTF-8 (MESSAGE_SPEC §8); @c blob is the type for

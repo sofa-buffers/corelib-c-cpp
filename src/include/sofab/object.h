@@ -100,7 +100,9 @@ extern "C" {
  */
 #define SOFAB_OBJECT_FIELD(id, obj, field, type) \
     { id, offsetof(obj, field) + SOFAB_OBJECT_ASSERT_FITS_PROFILE(obj, field, id), \
-      sizeof(((obj *)0)->field), 0, type, (sizeof(((obj *)0)->field) & 0xF) }
+      sizeof(((obj *)0)->field), 0, type, \
+      /* on a SEQUENCE this slot says "has a default image" */ \
+      ((type) == SOFAB_OBJECT_FIELDTYPE_SEQUENCE ? 0 : sizeof(((obj *)0)->field) & 0xF) }
 
 /*!
  * @brief Build a variable-length blob field descriptor (reuses the BLOB type).
@@ -209,7 +211,57 @@ extern "C" {
  */
 #define SOFAB_OBJECT_FIELD_SEQUENCE(id, obj, field, type, idx) \
     { id, offsetof(obj, field) + SOFAB_OBJECT_ASSERT_FITS_PROFILE(obj, field, id), \
-      sizeof(((obj *)0)->field), idx, type, (sizeof(((obj *)0)->field) & 0xF) }
+      sizeof(((obj *)0)->field), idx, type, 0 }
+
+/*!
+ * @brief Build the field descriptor of a wrapper array that has a default.
+ *
+ * As @ref SOFAB_OBJECT_FIELD_SEQUENCE, for an array of @c string, @c blob or
+ * @c array whose declared default is not empty. @ref sofab_object_init seeds the
+ * field with @p image, and encode omits it when the held array equals the image:
+ * its length and every element. An empty array differs from it and is written as
+ * an explicit empty frame.
+ *
+ * @p image is a PREFIX of the holder: the length, then the used elements. It need
+ * not have slots for the whole capacity, as long as its members sit at the same
+ * offsets, so a two-element default costs two elements of @c .rodata whatever the
+ * capacity. Its length must be in @c 1 ... the number of slots the image has.
+ *
+ * The image itself stands in the @c nested_list, directly after the holder:
+ * @code
+ * static const struct { uint8_t len; char s[2][8]; } names_default = { 2, { "a", "b" } };
+ * static const sofab_object_descr_t *const nested[] = {
+ *     &names_holder, SOFAB_OBJECT_DEFAULT_IMAGE(names_default) };
+ * ... SOFAB_OBJECT_FIELD_SEQUENCE_WITH_IMAGE(1, msg_t, names, 0, names_default)
+ * @endcode
+ *
+ * The holder must be a sized one (@ref SOFAB_OBJECT_DESCR_SEQ_SIZED), and so must
+ * every array inside it. An array of @c struct or @c union takes no image: such an
+ * element has its default in its own type. The image counts as one entry of the
+ * @c nested_list.
+ *
+ * @param id     Field ID on the wire.
+ * @param obj    Enclosing struct type.
+ * @param field  Holder member within @p obj.
+ * @param idx    Index of the holder descriptor in the @c nested_list.
+ * @param image  The default image object (not a pointer to it).
+ */
+#if defined(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS) || defined(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT)
+/* The image would be ignored, and both sides would disagree about an omitted field. */
+#  define SOFAB_OBJECT_FIELD_SEQUENCE_WITH_IMAGE(id, obj, field, idx, image) \
+    { 0, 0, 0, 0, 0, 0u * sizeof(char[ \
+      an_array_default_needs_SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS_to_be_off ? 1 : -1]) }
+#else
+#  define SOFAB_OBJECT_FIELD_SEQUENCE_WITH_IMAGE(id, obj, field, idx, image) \
+    { id, offsetof(obj, field) + SOFAB_OBJECT_ASSERT_FITS_PROFILE(obj, field, id), \
+      sizeof(image) + 0u * sizeof(struct { int a_default_image_may_not_be_longer_than_its_holder \
+              : (sizeof(image) <= sizeof(((obj *)0)->field)) ? 1 : -1; }), \
+      idx, SOFAB_OBJECT_FIELDTYPE_SEQUENCE, 1 }
+#endif
+
+/*! @brief The @c nested_list entry of a default image, see @ref SOFAB_OBJECT_FIELD_SEQUENCE_WITH_IMAGE. */
+#define SOFAB_OBJECT_DEFAULT_IMAGE(image) \
+    ((const struct sofab_object_descr *)(const void *)&(image))
 
 /*!
  * @brief Build an array field descriptor.
@@ -447,6 +499,19 @@ extern "C" {
 #define SOFAB_OBJECT_UNION         0x80u /*!< Bit 7: a union; its tag is a sofab_object_descr_id_t at offset 0. */
 /*! @} */
 
+/*! @cond INTERNAL */
+/* SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT removes the code that knows a holder. The
+ * walk would treat one as a plain struct -- no length, no over-index reject, no
+ * reset on re-open -- and nothing on the wire tells the two apart, so the decoder
+ * cannot refuse it. Building the descriptor is refused here instead. */
+#if defined(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT)
+#  define _SOFAB_OBJECT_HOLDER_BIT (0u * sizeof(char[ \
+      a_wrapper_array_needs_SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT_to_be_off ? 1 : -1]))
+#else
+#  define _SOFAB_OBJECT_HOLDER_BIT SOFAB_OBJECT_SEQ_HOLDER
+#endif
+/*! @endcond */
+
 /*!
  * @brief Build a fixed-capacity sequence-holder object descriptor.
  *
@@ -486,7 +551,7 @@ extern "C" {
 #define SOFAB_OBJECT_DESCR_SEQ(field_list, field_count, nested_list, nested_count) \
     { (field_list), (nested_list), NULL, \
       (uint16_t)((field_count) + SOFAB_OBJECT_ASSERT_SLOT_COUNT(field_count)), \
-      (nested_count), SOFAB_OBJECT_SEQ_HOLDER }
+      (nested_count), (uint8_t)_SOFAB_OBJECT_HOLDER_BIT }
 
 /*!
  * @brief Build a length-carrying (sized) sequence-holder object descriptor.
@@ -536,9 +601,10 @@ extern "C" {
  * @c fixed_seq slot above the holder flag (@ref SOFAB_OBJECT_SEQ_LEN_SHIFT); a
  * plain @ref SOFAB_OBJECT_DESCR_SEQ keeps that width @c 0 and its original
  * full-capacity behaviour. Like @ref SOFAB_OBJECT_DESCR_SEQ this descriptor
- * carries no default image, so the holder's declared default is the @b empty
- * array: @ref sofab_object_init clears @p lfield to 0, and the enclosing
- * ≠-default test reads "is default" as @c lfield @c == @c 0 (never a scan of the
+ * carries no default image: @ref sofab_object_init on it clears @p lfield to 0.
+ * A default belongs to the field that holds the array
+ * (@ref SOFAB_OBJECT_FIELD_SEQUENCE_WITH_IMAGE). Without one it is the @b empty
+ * array, and "is default" means @c lfield @c == @c 0 (never a scan of the
  * slots, whose content past the used length is indeterminate — the same rule a
  * sized blob and a sized array follow).
  *
@@ -553,7 +619,7 @@ extern "C" {
 #define SOFAB_OBJECT_DESCR_SEQ_SIZED(field_list, field_count, nested_list, nested_count, obj, lfield) \
     { (field_list), (nested_list), NULL, \
       (uint16_t)((field_count) + SOFAB_OBJECT_ASSERT_SLOT_COUNT(field_count)), (nested_count), \
-      (uint8_t)(SOFAB_OBJECT_SEQ_HOLDER \
+      (uint8_t)(_SOFAB_OBJECT_HOLDER_BIT \
                 | (sizeof(((obj *)0)->lfield) << SOFAB_OBJECT_SEQ_LEN_SHIFT) \
                 | 0u * sizeof(struct { int length_member_is_too_wide_to_share_fixed_seq_with_the_union_bit \
                         : ((sizeof(((obj *)0)->lfield) << SOFAB_OBJECT_SEQ_LEN_SHIFT) \
@@ -681,10 +747,10 @@ typedef struct
 {
     const sofab_object_descr_id_t id;		/*!< Field ID (width per SOFAB_OBJECT_DESCR_PROFILE) */
     const sofab_object_descr_offset_t offset;	/*!< Offset within the object structure (width per profile) */
-    const sofab_object_descr_size_t size;		/*!< Size of the field in bytes (width per profile) */
-    const uint8_t nested_idx;		/*!< SEQUENCE: index into the nested object descriptor list. BLOB/ARRAY: byte width of the companion length member (0 = not sized), see @ref SOFAB_OBJECT_FIELD_BLOB_SIZED / @ref SOFAB_OBJECT_FIELD_ARRAY_SIZED */
+    const sofab_object_descr_size_t size;		/*!< Size of the field in bytes; of the default image, for a wrapper array that has one (width per profile) */
+    const uint8_t nested_idx;		/*!< SEQUENCE: index into the nested object descriptor list; a default image is the entry after it. BLOB/ARRAY: byte width of the companion length member (0 = not sized), see @ref SOFAB_OBJECT_FIELD_BLOB_SIZED / @ref SOFAB_OBJECT_FIELD_ARRAY_SIZED */
     const uint8_t type : 4;			/*!< Field type (4bit for types: 0x0..0xC) */
-    const uint8_t element_size : 4;	/*!< Size of individual elements for arrays (4bit for type length: 1..8)*/
+    const uint8_t element_size : 4;	/*!< Size of individual elements for arrays (4bit for type length: 1..8). SEQUENCE: 1 when it has a default image, see @ref SOFAB_OBJECT_FIELD_SEQUENCE_WITH_IMAGE, else 0 */
 } sofab_object_descr_field_t;
 
 /*!
@@ -693,7 +759,7 @@ typedef struct
 typedef struct sofab_object_descr
 {
     const sofab_object_descr_field_t *const field_list;     /*!< Pointer to list of field descriptors */
-    const struct sofab_object_descr *const *nested_list;    /*!< Pointer to list of nested object descriptors */
+    const struct sofab_object_descr *const *nested_list;    /*!< Pointer to list of nested object descriptors, and default images of wrapper arrays */
     const void *const default_values;                       /*!< Pointer to default values for fields (optional, may be NULL) */
     /*!
      * Field count and, for an object that is not a wrapper-array holder, the
@@ -715,7 +781,7 @@ typedef struct sofab_object_descr
      * directly.
      */
     const uint16_t count_extent;
-    const uint8_t nested_count;                             /*!< Number of nested objects */
+    const uint8_t nested_count;                             /*!< Number of entries in @ref nested_list */
     const uint8_t fixed_seq;                                /*!< Wrapper-array holder marker: bit 0 (@ref SOFAB_OBJECT_SEQ_HOLDER) flags the holder — reject an unmatched (over-index) element id instead of skipping it, unless §7.3 already skips it on a contradicting wire type/subtype; the bits above @ref SOFAB_OBJECT_SEQ_LEN_SHIFT carry the byte width of the companion element-count member (0 = un-sized, see @ref SOFAB_OBJECT_DESCR_SEQ_SIZED) */
 } sofab_object_descr_t;
 
