@@ -322,7 +322,7 @@ typedef struct {
  *
  * MESSAGE_SPEC §5.1: a wrapper array's length is *highest present id + 1*, and
  * @c count is only its capacity — so a sized holder reads the length from its
- * companion member (clamped to the capacity, mirroring @ref _array_count), while
+ * companion member (clamped to the capacity, mirroring @ref _used_count), while
  * an un-sized one has no length to read and its value occupies every slot.
  * The result drives both encode bounds: the slots @c [0, len) are walked and the
  * slot at @c len @c - @c 1 is the one that is always written.
@@ -345,7 +345,7 @@ static size_t _seq_len (const sofab_object_descr_t *info, const void *obj)
 /*!
  * @brief Decode: raise a sized holder's length to cover element id @p id.
  *
- * The mirror of @ref _store_array_len one level up. A wrapper carries no length
+ * The mirror of @ref _store_used one level up. A wrapper carries no length
  * field, so the decoder derives it from what arrived — *highest present id + 1*
  * (MESSAGE_SPEC §5.1) — and stores it back into the companion member, exactly as a
  * sized blob stores its received byte length. The maximum (rather than a plain
@@ -491,76 +491,81 @@ static int _expected_opt (uint8_t type)
 }
 
 
+#if !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) || !defined(SOFAB_DISABLE_ARRAY_SUPPORT)
+/*! @brief Byte width of one element, where a BLOB is an array of bytes.
+ *
+ * The 1 a blob gets is load-bearing, not shorthand: for a BLOB the descriptor
+ * macros record sizeof(buffer) & 0xF in element_size -- the CAPACITY, not an
+ * element width -- which is 0 at a capacity of 16, so reading it here would divide
+ * by zero. An #if rather than a plain test because it also pays: with arrays
+ * disabled the blob is the only kind that gets here, the width folds to a constant,
+ * and neither the division (a libgcc call on a core without one) nor the multiply
+ * is emitted at all.
+ */
+static size_t _elem_size (const sofab_object_descr_field_t *field)
+{
 #if !defined(SOFAB_DISABLE_ARRAY_SUPPORT)
+    if (field->type != SOFAB_OBJECT_FIELDTYPE_BLOB) return field->element_size;
+#endif
+    (void)field;
+    return 1;
+}
+
 /*!
- * @brief Element count to encode for a compact array field (MESSAGE_SPEC §3).
+ * @brief Used length of a blob (bytes) or compact array (elements).
  *
  * A schema @c count:N is a @b capacity; the wire count @c M is the array's
- * @b length, and @b every element the field holds is written — a trailing element
- * equal to the element default included, because dropping it would shorten the
- * array (@c [1,2,3,0,0] and @c [1,2,3] are different values).
+ * @b length (MESSAGE_SPEC §3), and @b every element the field holds is written --
+ * a trailing element equal to the element default included, because dropping it
+ * would shorten the array (@c [1,2,3,0,0] and @c [1,2,3] are different values).
  *
- * Where that length comes from depends on the descriptor:
- * - @ref SOFAB_OBJECT_FIELD_ARRAY_SIZED (@c nested_idx @c != @c 0) reads the
- *   companion length member sitting immediately before the buffer, clamped to the
- *   capacity;
- * - a plain @ref SOFAB_OBJECT_FIELD_ARRAY has no length member, so its value
- *   occupies the whole array and the count is the capacity itself.
+ * A sized field (@ref SOFAB_OBJECT_FIELD_BLOB_SIZED, @ref
+ * SOFAB_OBJECT_FIELD_ARRAY_SIZED; @c nested_idx @c != @c 0) reads the companion
+ * length member sitting immediately before the buffer, clamped to the capacity. A
+ * plain one has no length member, so its value occupies the whole buffer.
  *
- * (Until 0.8.x this function was @c _array_trim_count and elided the trailing
- * run of element defaults, refilled by a decoder to @c N. That pair was correct
- * only while @c count meant a fixed length; under the capacity reading it
- * silently shortens the value, so it is gone — MESSAGE_SPEC §3.)
- *
- * @param field  Field descriptor (array type).
- * @param src    Object being encoded.
- * @return The element count to write, in @c [0, N].
+ * @param field  Field descriptor (blob or array type).
+ * @param src    Object, or default image, that holds the field.
+ * @return The used length, in @c [0, N].
  */
-static int32_t _array_count (const sofab_object_descr_field_t *field, const void *src)
+static size_t _used_count (const sofab_object_descr_field_t *field, const void *src)
 {
-    size_t n = field->size / field->element_size;   /* capacity N */
+    size_t n = field->size / _elem_size(field);
     uint8_t width = _sized_width(field);
 
     if (width != 0)
     {
-        uint64_t used = _load_uint(
-            CAST_TO(const void *, src, field->offset - width), width);
+        uint64_t used = _load_uint(CAST_TO(const void *, src, field->offset - width), width);
         if (used < (uint64_t)n) n = (size_t)used;
     }
-
-    return (int32_t)n;
+    return n;
 }
 
 /*!
- * @brief Record the received element count of a sized array on decode.
+ * @brief Record the received length of a sized blob or array on decode.
  *
- * MESSAGE_SPEC §3: the wire count @c M @b is the array's length, so a
- * length-carrying descriptor (@ref SOFAB_OBJECT_FIELD_ARRAY_SIZED) stores it back
- * into the companion member — the mirror of the sized-blob flow, and what makes a
- * decode of @c M @c < @c N re-encode as @c M elements again instead of silently
- * growing back to the capacity. A plain (capacity-only) array descriptor has
- * nowhere to put it and this is a no-op; its trailing @c [M, N) slots are left at
- * the element default by the istream.
+ * The mirror of @ref _used_count, and what makes a decode of @c M @c < @c N
+ * re-encode as @c M again instead of silently growing back to the capacity. A
+ * capacity-only descriptor has nowhere to put it and this is a no-op; the trailing
+ * @c [M, N) slots of an array are left at the element default by the istream.
  *
- * @param field  Field descriptor (array type).
+ * An over-long field is rejected by the istream; the clamp keeps the stored length
+ * from exceeding the buffer it describes in the meantime.
+ *
+ * @param field  Field descriptor (blob or array type).
  * @param dst    Destination object.
- * @param count  Element count delivered to the field callback (the wire count).
+ * @param count  Length delivered to the field callback (the wire's).
  */
-static void _store_array_len (const sofab_object_descr_field_t *field,
-                              uint8_t *dst, size_t count)
+static void _store_used (const sofab_object_descr_field_t *field, uint8_t *dst, size_t count)
 {
     uint8_t width = _sized_width(field);
     size_t cap;
 
     if (width == 0) return;
-
-    /* An over-count message is rejected by the istream; clamp so the stored
-     * length can never exceed the buffer it describes in the meantime. */
-    cap = field->size / field->element_size;
-    _store_uint(dst + field->offset - width, width,
-                (uint64_t)(count < cap ? count : cap));
+    cap = field->size / _elem_size(field);
+    _store_uint(dst + field->offset - width, width, (uint64_t)(count < cap ? count : cap));
 }
-#endif /* !defined(SOFAB_DISABLE_ARRAY_SUPPORT) */
+#endif
 
 /*!
  * @brief Test whether a field currently holds its default value (so it is
@@ -680,33 +685,13 @@ static int _field_is_default (
              * value), then the used prefix against the default image. A blob is
              * an array of one-byte elements here. Without a default image the
              * logical default is the empty value. The buffer past the used length
-             * is indeterminate and never influences the decision.
-             *
-             * The 1 a blob keeps is load-bearing, not shorthand: for a BLOB the
-             * descriptor macros record sizeof(buffer) & 0xF in element_size -- the
-             * CAPACITY, not an element width -- which is 0 at a capacity of 16, so
-             * reading it here would divide by zero. An #if rather than a ternary
-             * because it also pays: with arrays disabled the blob is the only kind
-             * that reaches this block, esz folds to a constant, and neither the
-             * division (a libgcc call on a core without one) nor the multiply is
-             * emitted at all. */
-            size_t esz = 1;
-#if !defined(SOFAB_DISABLE_ARRAY_SUPPORT)
-            if (field->type != SOFAB_OBJECT_FIELDTYPE_BLOB)
-                esz = field->element_size;
-#endif
-            uint64_t used = _load_uint(
-                CAST_TO(const void *, src, field->offset - width), width);
-            size_t cap = field->size / esz;
-            if (used > (uint64_t)cap) used = (uint64_t)cap;
+             * is indeterminate and never influences the decision. */
+            const size_t used = _used_count(field, src);
 
             if (defaults == NULL) return used == 0;
-
-            if (_load_uint(CAST_TO(const void *, defaults, field->offset - width),
-                           width) != used)
-                return 0;
+            if (_used_count(field, defaults) != used) return 0;
             return memcmp(CAST_TO(const void *, defaults, field->offset), val,
-                          (size_t)used * esz) == 0;
+                          used * _elem_size(field)) == 0;
         }
     }
 #endif /* fixlen or array support */
@@ -788,42 +773,29 @@ extern sofab_ret_t sofab_object_init (
         else
 #endif /* !defined(SOFAB_DISABLE_SEQUENCE_SUPPORT) */
         {
-            /* One lookup for both halves of the field: the value and, below, a
-             * sized buffer's companion length. _field_default is pure, and at -Os
-             * the second call was not folded -- 38 B of .text for asking twice. */
             const void *fdefault = _field_default(info, field);
+
+            /* A sized buffer's used-length member sits immediately before it and is
+             * not covered by (offset, size), so the range is widened to take both
+             * in one go. Without it a §7.4 wrapper re-open leaves a stale length,
+             * and a dropped element survives as an all-zero value. */
+            size_t offset = field->offset;
+            size_t size = field->size;
+#if !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) || !defined(SOFAB_DISABLE_ARRAY_SUPPORT)
+            const uint8_t width = _sized_width(field);
+            offset -= width;
+            size += width;
+#endif /* fixlen or array support */
 
             if (fdefault != NULL)
             {
-                memcpy(
-                    CAST_TO(void *, obj, field->offset),
-                    CAST_TO(const void *, fdefault, field->offset),
-                    field->size);
+                memcpy(CAST_TO(void *, obj, offset),
+                       CAST_TO(const void *, fdefault, offset), size);
             }
             else
             {
-                memset(CAST_TO(void *, obj, field->offset), 0, field->size);
+                memset(CAST_TO(void *, obj, offset), 0, size);
             }
-
-#if !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) || !defined(SOFAB_DISABLE_ARRAY_SUPPORT)
-            /* Sized blob / sized array: the used-length member sits width bytes
-             * before the buffer and is not covered by (offset, size); reset it
-             * too, mirroring _field_is_default / encode / decode which all address
-             * it at offset - width. Without this a §7.4 wrapper re-open leaves a
-             * stale length, so a dropped element survives as an all-zero value. */
-            {
-                uint8_t width = _sized_width(field);
-                if (width != 0)
-                {
-                    uint64_t dlen = fdefault != NULL
-                        ? _load_uint(CAST_TO(const void *, fdefault,
-                                             field->offset - width), width)
-                        : 0;
-                    _store_uint(CAST_TO(void *, obj, field->offset - width),
-                                width, dlen);
-                }
-            }
-#endif /* fixlen or array support */
         }
     }
 
@@ -967,14 +939,16 @@ extern sofab_ret_t sofab_object_encode (
 
 #if !defined(SOFAB_DISABLE_FIXLEN_SUPPORT)
             case SOFAB_OBJECT_FIELDTYPE_FP32:
-                ret = sofab_ostream_write_fp32(ctx, field->id, *CAST_TO(float *, src, field->offset));
-                break;
-
 #if !defined(SOFAB_DISABLE_FP64_SUPPORT)
             case SOFAB_OBJECT_FIELDTYPE_FP64:
-                ret = sofab_ostream_write_fp64(ctx, field->id, *CAST_TO(double *, src, field->offset));
-                break;
 #endif /* !defined(SOFAB_DISABLE_FP64_SUPPORT) */
+                ret = sofab_ostream_write_fixlen(ctx, field->id,
+                    CAST_TO(const void *, src, field->offset), field->element_size,
+#if !defined(SOFAB_DISABLE_FP64_SUPPORT)
+                    field->type == SOFAB_OBJECT_FIELDTYPE_FP64 ? SOFAB_FIXLENTYPE_FP64 :
+#endif /* !defined(SOFAB_DISABLE_FP64_SUPPORT) */
+                    SOFAB_FIXLENTYPE_FP32);
+                break;
 
             case SOFAB_OBJECT_FIELDTYPE_STRING:
             {
@@ -1001,18 +975,8 @@ extern sofab_ret_t sofab_object_encode (
 
             case SOFAB_OBJECT_FIELDTYPE_BLOB:
             {
-                size_t blob_len = field->size;
-                if (field->nested_idx != 0)
-                {
-                    /* Sized blob: emit only used_len bytes (clamped to capacity).
-                     * used_len sits immediately before the buffer. */
-                    uint64_t used = _load_uint(
-                        CAST_TO(const uint8_t *, src, field->offset - field->nested_idx),
-                        field->nested_idx);
-                    blob_len = used < field->size ? (size_t)used : field->size;
-                }
                 ret = sofab_ostream_write_blob(ctx, field->id,
-                    CAST_TO(uint8_t *, src, field->offset), blob_len);
+                    CAST_TO(const uint8_t *, src, field->offset), _used_count(field, src));
                 break;
             }
 #endif /* !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) */
@@ -1036,7 +1000,7 @@ extern sofab_ret_t sofab_object_encode (
                  * the normalizing store, because only it sees foreign bytes. */
                 ret = write_array(ctx, field->id,
                     CAST_TO(const void *, src, field->offset),
-                    _array_count(field, src),
+                    (int32_t)_used_count(field, src),
                     field->element_size);
                 break;
             }
@@ -1057,7 +1021,7 @@ extern sofab_ret_t sofab_object_encode (
                 size_t element_size = is_fp64 ? sizeof(double) : sizeof(float);
                 ret = sofab_ostream_write_array_of_fixlen(ctx, field->id,
                     CAST_TO(const void *, src, field->offset),
-                    _array_count(field, src),
+                    (int32_t)_used_count(field, src),
                     element_size,
                     is_fp64 ? SOFAB_FIXLENTYPE_FP64 : SOFAB_FIXLENTYPE_FP32);
                 break;
@@ -1180,7 +1144,7 @@ extern void sofab_object_field_cb (sofab_istream_t *ctx, sofab_id_t id, size_t s
                 {
                     sofab_istream_read_array(ctx, decoder->dst + field->offset,
                         width != 0 ? field->size / width : 0, width, opt);
-                    _store_array_len(field, decoder->dst, count);
+                    _store_used(field, decoder->dst, count);
                     break;
                 }
 #endif /* !defined(SOFAB_DISABLE_ARRAY_SUPPORT) */
@@ -1193,14 +1157,8 @@ extern void sofab_object_field_cb (sofab_istream_t *ctx, sofab_id_t id, size_t s
                     opt);
 
 #if !defined(SOFAB_DISABLE_FIXLEN_SUPPORT)
-                if (sized != 0)
-                {
-                    /* Sized blob: record the actual received length in used_len,
-                     * which sits immediately before the buffer. */
-                    size_t used = size < field->size ? size : field->size;
-                    _store_uint(decoder->dst + field->offset - sized, sized,
-                                (uint64_t)used);
-                }
+                /* no-op unless this is a sized blob */
+                _store_used(field, decoder->dst, size);
 #endif /* !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) */
                 break;
             }
@@ -1292,7 +1250,7 @@ extern void sofab_object_field_cb (sofab_istream_t *ctx, sofab_id_t id, size_t s
          * descriptor type, an exhausted sequence depth -- leaves target_ptr NULL),
          * and the type it bound agrees with the wire. The second test is the same
          * one the istream applies after this callback returns to unbind a
-         * contradicting read (_call_field_callback_masked); running it here too is
+         * contradicting read (_call_field_callback); running it here too is
          * what lets the decision be made before the count is touched. Mask 0x3F =
          * field type + fixlen subtype, so a blob-for-string is a mismatch; the
          * string reader's STRINGTERM bit (0x40) sits outside it, as does the

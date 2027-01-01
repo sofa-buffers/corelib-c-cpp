@@ -2162,7 +2162,7 @@ namespace sofab
         // sofab_istream_read_field's bind, returning the MESSAGE_SPEC §7.3 tag
         // test the stream applies to it after the callback: on entry target_opt
         // still holds the DELIVERED wire type (bits 0-2) and fixlen subtype
-        // (bits 3-5), and this is _call_field_callback_masked's own 0x3F
+        // (bits 3-5), and this is _call_field_callback's own 0x3F
         // comparison, taken before the bind overwrites it. A contradicting bind
         // is unbound again, and counted, by the stream -- as for any read.
         //

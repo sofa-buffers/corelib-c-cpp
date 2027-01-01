@@ -38,18 +38,11 @@ typedef char _sofab_assert_array_max_fits_size_t[
 #define _OPT_FIXLENTYPE(type)   (((type) >> 3) & 0x07)
 #define _OPT_STRINGTERM(type)   ((type) & 0x40)
 
-/* The two width checks reject the message, so they jump to sofab_istream_feed's
- * shared `invalid:` exit (which makes the verdict terminal) rather than returning
- * directly — they are only ever expanded inside that function. */
+/* Without the overflow check everything fits, and the test folds away. */
 #if !defined(SOFAB_DISABLE_INTEGER_OVERFLOW_CHECK)
-# define _FITS_UNSIGNED_CHECK(val, bits) \
-    if (!_fits_unsigned_n((val), (bits))) goto invalid;
-
-# define _FITS_SIGNED_CHECK(val, bits) \
-    if (!_fits_signed_n((val), (bits))) goto invalid;
+# define _FITS(val, bits)   _fits_n((val), (bits))
 #else
-# define _FITS_UNSIGNED_CHECK(val, bits)   do {} while (0)
-# define _FITS_SIGNED_CHECK(val, bits)     do {} while (0)
+# define _FITS(val, bits)   1
 #endif /* !defined(SOFAB_DISABLE_INTEGER_OVERFLOW_CHECK) */
 
 /*!
@@ -80,7 +73,6 @@ typedef enum
     _DECODER_STATE_ARRAY_COUNT,
     /* raw-byte (non-varint-decoding) states follow _DECODER_STATE_ARRAY_COUNT */
     _DECODER_STATE_FIXLEN_VAL,
-    _DECODER_STATE_FIXLEN_RAW,
 } _decoder_state_t;
 
 /* prototypes *****************************************************************/
@@ -95,11 +87,11 @@ typedef enum
  * Inverse of the encoder's ZigZag transform.
  *
  * @param u  ZigZag-encoded unsigned value.
- * @return The decoded signed value.
+ * @return The decoded signed value, as its two's complement bit pattern.
  */
-static sofab_signed_t _zigzag_decode (sofab_unsigned_t u)
+static sofab_unsigned_t _zigzag_decode (sofab_unsigned_t u)
 {
-    return (sofab_signed_t)((u >> 1) ^ (-(sofab_signed_t)(u & 1)));
+    return (u >> 1) ^ (0 - (u & 1));
 }
 
 /*!
@@ -118,18 +110,19 @@ static int _varint_decode (sofab_istream_t *ctx, uint8_t byte, sofab_unsigned_t 
 {
     const int bits = sizeof(sofab_unsigned_t) * 8;
 
-    // already consumed a full value type's worth of bits => value too wide
-    if (ctx->varint_shift >= bits)
-    {
-        return -2;
-    }
-
-    // bits still available before this 7-bit chunk; if the chunk carries bits
-    // beyond the value width, the value does not fit. Checking here (rather than
-    // after the shift) avoids silently dropping the high bits, which matters at
-    // the type boundary — e.g. a 33-bit value reaching a 32-bit build.
+    // Bits still available before this byte. Once fewer than 7 are left, every bit
+    // of the byte above them makes the varint too wide, and one shift finds them
+    // all: payload bits beyond the value type (checked here, not after the shift
+    // below, which would silently drop them -- e.g. a 33-bit value reaching a
+    // 32-bit build), and the continuation flag, which demands a further byte the
+    // encoding is no longer allowed to have (CORELIB_PLAN §4.1 - both tests are on
+    // the encoding). The latter settles the verdict on this byte, not on one that
+    // may never arrive: §5.2 gives INVALID precedence over INCOMPLETE.
+    //
+    // room is never 0 or less: the byte that fills the type either completes the
+    // varint, which resets the shift, or is refused here, which is terminal.
     const int room = bits - ctx->varint_shift;
-    if (room < 7 && ((byte & 0x7F) >> room) != 0)
+    if (room < 7 && (byte >> room) != 0)
     {
         return -2;
     }
@@ -146,53 +139,28 @@ static int _varint_decode (sofab_istream_t *ctx, uint8_t byte, sofab_unsigned_t 
         return 0;
     }
 
-    // A continuation flag on the byte that just filled the value type's width
-    // demands a further byte the encoding is no longer allowed to have: it is
-    // already overlong (CORELIB_PLAN §4.1 - both tests are on the encoding),
-    // and §5.2 gives INVALID precedence over INCOMPLETE for input that is
-    // malformed independently of any bytes that might follow. So the verdict is
-    // reached here, on the byte that settles it, not on a byte that may never
-    // arrive. varint_shift is deliberately left dirty (as on the entry guard
-    // above) so _at_message_boundary() cannot mistake this for a field boundary.
-    if (ctx->varint_shift >= bits)
-    {
-        return -2;
-    }
-
     // need more data
     return -1;
 }
 
 #if !defined(SOFAB_DISABLE_INTEGER_OVERFLOW_CHECK)
 /*!
- * @brief Test whether an unsigned value fits in @p n bits.
+ * @brief Test whether a varint's raw value fits a destination of @p n bits.
  *
- * @param x  Value to check.
+ * Serves both signednesses, because it looks at the value before ZigZag decoding:
+ * ZigZag maps the signed n-bit range exactly onto [0, 2^n).
+ *
+ * @param x  Value as it came off the wire, not ZigZag-decoded.
  * @param n  Target width in bits.
  * @return 1 if @p x fits in @p n bits, 0 otherwise.
  */
-static int _fits_unsigned_n (sofab_unsigned_t x, int n)
+static int _fits_n (sofab_unsigned_t x, size_t n)
 {
-    const int bits = sizeof(sofab_unsigned_t) * 8;
     /* A target wider than the value type always fits; using >= (not ==) also
      * avoids an undefined x >> n shift when the value is narrower than the
      * target (e.g. a 32-bit value read into a 64-bit slot). */
-    if (n >= bits) return 1;
+    if (n >= sizeof(x) * 8) return 1;
     return (x >> n) == 0;
-}
-
-/*!
- * @brief Test whether a signed value fits in @p n bits (two's complement).
- *
- * @param x  Value to check.
- * @param n  Target width in bits.
- * @return 1 if @p x fits in @p n bits, 0 otherwise.
- */
-static int _fits_signed_n (sofab_signed_t x, int n)
-{
-    const int bits = sizeof(sofab_signed_t) * 8;
-    if (n >= bits) return 1;
-    return (x >> (n - 1)) == (x >> (bits - 1));
 }
 #endif /* !defined(SOFAB_DISABLE_INTEGER_OVERFLOW_CHECK) */
 
@@ -255,7 +223,7 @@ static uint8_t _type_decode (sofab_unsigned_t *value)
 static size_t _read_fixlen (sofab_istream_t *ctx, uint8_t byte)
 {
     // if interested in field ...
-    if (ctx->target_ptr && ctx->fixlen_remaining)
+    if (ctx->target_ptr)
     {
         // store byte in target buffer
         *(ctx->target_ptr) = byte;
@@ -312,13 +280,12 @@ static size_t _read_fixlen_reverse (sofab_istream_t *ctx, uint8_t byte)
  * field on the wire; a bound read whose type contradicts the wire is unbound so
  * that the field is skipped (MESSAGE_SPEC 7.3) and counted in @c ctx->skipped.
  *
- * @param ctx        Input stream context.
- * @param type_mask  Which option bits must match: 0x3F = field type and fixlen
- *                   subtype, 0x07 = field type only.
- * @return SOFAB_RET_OK.
+ * Field type and fixlen subtype must both match. A varint array carries no subtype
+ * on either side, so the one mask serves it too.
+ *
+ * @param ctx  Input stream context.
  */
-static sofab_ret_t _call_field_callback_masked (
-    sofab_istream_t *ctx, uint8_t type_mask)
+static void _call_field_callback (sofab_istream_t *ctx)
 {
     // State as the callback finds it. A callback that declines the field leaves
     // exactly this behind, and it is what a contradicting read is rolled back to
@@ -332,7 +299,7 @@ static sofab_ret_t _call_field_callback_masked (
     // field is ignored, so let's skip all children
     if (ctx->decoder->skip_depth > 0)
     {
-        return SOFAB_RET_OK;
+        return;
     }
 #endif /* !defined(SOFAB_DISABLE_SEQUENCE_SUPPORT) */
 
@@ -353,11 +320,8 @@ static sofab_ret_t _call_field_callback_masked (
     {
         // ctx->target_opts can be changed by the callback via read functions,
         // so verify that it matches the actual field type.
-        //
-        // type_mask selects which bits must match:
-        // 0x3F = field type [0..2] + fixlen subtype [3..5];
-        // 0x07 = field type only
-        if ((ctx->target_opt ^ field_opt) & type_mask)
+        // 0x3F = field type [0..2] + fixlen subtype [3..5]
+        if ((ctx->target_opt ^ field_opt) & 0x3F)
         {
             // MESSAGE_SPEC 7.3: the field on the wire contradicts the type the
             // callback bound, so it carries no value for this target -- skip
@@ -394,14 +358,6 @@ static sofab_ret_t _call_field_callback_masked (
         }
     }
 
-    return SOFAB_RET_OK;
-}
-
-static sofab_ret_t _call_field_callback (
-    sofab_istream_t *ctx)
-{
-    // verify both the wire field type and the fixlen subtype
-    return _call_field_callback_masked(ctx, 0x3F);
 }
 
 /*!
@@ -551,7 +507,7 @@ extern sofab_ret_t sofab_istream_feed (sofab_istream_t *ctx, const void *data, s
         // The varint-decoding states (state <= _DECODER_STATE_ARRAY_COUNT) all
         // start by pulling one LEB128 varint and reject an over-wide value the
         // same way, so that shared preamble lives here once instead of in each
-        // state. The raw-byte states (FIXLEN_VAL/RAW) skip it and read *p
+        // state. The raw-byte state (FIXLEN_VAL) skips it and reads *p
         // directly. `decoded` holds the completed varint for the state below.
         sofab_unsigned_t decoded = 0;
         if (ctx->decoder->state <= _DECODER_STATE_ARRAY_COUNT)
@@ -675,10 +631,7 @@ extern sofab_ret_t sofab_istream_feed (sofab_istream_t *ctx, const void *data, s
 
                 if (callback)
                 {
-                    if (_call_field_callback(ctx) != SOFAB_RET_OK)
-                    {
-                        goto invalid;
-                    }
+                    _call_field_callback(ctx);
                 }
 
 #if !defined(SOFAB_DISABLE_SEQUENCE_SUPPORT)
@@ -729,91 +682,59 @@ extern sofab_ret_t sofab_istream_feed (sofab_istream_t *ctx, const void *data, s
             }
 
             case _DECODER_STATE_VARINT_UNSIGNED:
-            {
-                sofab_unsigned_t unsigned_value = decoded;
-
-                if (ctx->target_ptr)
-                {
-                    // a boolean rides this wire type, but is not an integer:
-                    // every non-zero value is `true` and is normalized here, so
-                    // the destination only ever holds 0 or 1 (§4.4). That is the
-                    // conversion a plain assignment would have performed; the
-                    // generic store below writes bytes and cannot do it itself.
-                    if (ctx->target_opt & SOFAB_ISTREAM_OPT_BOOLEAN)
-                    {
-                        unsigned_value = (unsigned_value != 0);
-                    }
-
-                    // store unsigned value in target buffer
-                    if (_store_scalar(ctx->target_ptr, ctx->target_len, unsigned_value) != 0)
-                    {
-                        // target width is not 1/2/4/8: a bad read_* argument
-                        return SOFAB_RET_E_ARGUMENT;
-                    }
-
-                    // optional: check integer overflow. A boolean needs no
-                    // exemption from it although §4.4 grants it one: normalized
-                    // to 0 or 1 above, it fits every destination width there is,
-                    // so the check can never fire on it and costs no branch.
-                    _FITS_UNSIGNED_CHECK(unsigned_value, ctx->target_len * 8);
-                }
-
-#if !defined(SOFAB_DISABLE_ARRAY_SUPPORT)
-                // if decoding an array of unsigned values ...
-                if (_OPT_FIELDTYPE(ctx->target_opt) == SOFAB_TYPE_VARINTARRAY_UNSIGNED)
-                {
-                    // decode next array element
-                    if (ctx->target_ptr) ctx->target_ptr += ctx->target_len;
-
-                    ctx->target_count--;
-                    if (ctx->target_count > 0)
-                    {
-                        // more array elements to read
-                        continue;
-                    }
-                }
-#endif /* !defined(SOFAB_DISABLE_ARRAY_SUPPORT) */
-
-                // go back to idle
-                ctx->decoder->state = _DECODER_STATE_IDLE;
-                break;
-            }
-
             case _DECODER_STATE_VARINT_SIGNED:
             {
-                sofab_unsigned_t zigzag_value = decoded;
-
                 if (ctx->target_ptr)
                 {
-                    // zigzag decode
-                    sofab_signed_t signed_value = _zigzag_decode(zigzag_value);
+                    // a boolean rides the unsigned wire type, but is not an
+                    // integer: every non-zero value is `true` and is normalized
+                    // here, so the destination only ever holds 0 or 1 (§4.4).
+                    // That is the conversion a plain assignment would have
+                    // performed; the generic store below writes bytes and cannot
+                    // do it itself.
+                    if (ctx->target_opt & SOFAB_ISTREAM_OPT_BOOLEAN)
+                    {
+                        decoded = (decoded != 0);
+                    }
 
-                    // store signed value in target buffer (low bytes are shared
-                    // with the unsigned path once reinterpreted as unsigned)
-                    if (_store_scalar(ctx->target_ptr, ctx->target_len,
-                            (sofab_unsigned_t)signed_value) != 0)
+                    // optional: check integer overflow, on the value as it came off
+                    // the wire. A boolean needs no exemption from it although §4.4
+                    // grants it one: normalized to 0 or 1 above, it fits every
+                    // destination width there is. The verdict waits until after the
+                    // store, so that an unsupported width is reported as the
+                    // caller's bug it is and not as a malformed message.
+                    const int fits = _FITS(decoded, ctx->target_len * 8);
+
+                    if (ctx->decoder->state == _DECODER_STATE_VARINT_SIGNED)
+                    {
+                        decoded = _zigzag_decode(decoded);
+                    }
+
+                    if (_store_scalar(ctx->target_ptr, ctx->target_len, decoded) != 0)
                     {
                         // target width is not 1/2/4/8: a bad read_* argument
                         return SOFAB_RET_E_ARGUMENT;
                     }
 
-                    // optional: check integer overflow
-                    _FITS_SIGNED_CHECK(signed_value, ctx->target_len * 8);
+                    if (!fits)
+                    {
+                        goto invalid;
+                    }
+
+#if !defined(SOFAB_DISABLE_ARRAY_SUPPORT)
+                    // next array element; a scalar has no use for the pointer
+                    // any more, so it is not worth a test
+                    ctx->target_ptr += ctx->target_len;
+#endif /* !defined(SOFAB_DISABLE_ARRAY_SUPPORT) */
                 }
 
 #if !defined(SOFAB_DISABLE_ARRAY_SUPPORT)
-                // if decoding an array of signed values ...
-                if (_OPT_FIELDTYPE(ctx->target_opt) == SOFAB_TYPE_VARINTARRAY_SIGNED)
+                // only the two varint arrays lie above the scalars in this state
+                if (_OPT_FIELDTYPE(ctx->target_opt) >= SOFAB_TYPE_VARINTARRAY_UNSIGNED
+                    && --ctx->target_count > 0)
                 {
-                    // decode next array element
-                    if (ctx->target_ptr) ctx->target_ptr += ctx->target_len;
-
-                    ctx->target_count--;
-                    if (ctx->target_count > 0)
-                    {
-                        // more array elements to read
-                        continue;
-                    }
+                    // more array elements to read
+                    continue;
                 }
 #endif /* !defined(SOFAB_DISABLE_ARRAY_SUPPORT) */
 
@@ -840,7 +761,6 @@ extern sofab_ret_t sofab_istream_feed (sofab_istream_t *ctx, const void *data, s
                         {
                             goto invalid;
                         }
-                        ctx->decoder->state = _DECODER_STATE_FIXLEN_VAL;
                         break;
 
 #if !defined(SOFAB_DISABLE_FP64_SUPPORT)
@@ -850,7 +770,6 @@ extern sofab_ret_t sofab_istream_feed (sofab_istream_t *ctx, const void *data, s
                         {
                             goto invalid;
                         }
-                        ctx->decoder->state = _DECODER_STATE_FIXLEN_VAL;
                         break;
 #endif /* !defined(SOFAB_DISABLE_FP64_SUPPORT) */
 
@@ -870,7 +789,6 @@ extern sofab_ret_t sofab_istream_feed (sofab_istream_t *ctx, const void *data, s
                             goto invalid;
                         }
 #endif /* !defined(SOFAB_DISABLE_ARRAY_SUPPORT) */
-                        ctx->decoder->state = _DECODER_STATE_FIXLEN_RAW;
                         break;
 
                     default:
@@ -892,10 +810,7 @@ extern sofab_ret_t sofab_istream_feed (sofab_istream_t *ctx, const void *data, s
                 // fixlen filed with zero length are allowed
                 // e.g., empty strings or blobs
 
-                if (_call_field_callback(ctx) != SOFAB_RET_OK)
-                {
-                    goto invalid;
-                }
+                _call_field_callback(ctx);
 
 #if !defined(SOFAB_DISABLE_ARRAY_SUPPORT)
                 // A fixlen array binds its destination only here (its element
@@ -950,7 +865,7 @@ extern sofab_ret_t sofab_istream_feed (sofab_istream_t *ctx, const void *data, s
 #if SOFAB_STRICT_UTF8
                 // Remember where a materialized string payload begins so it can
                 // be UTF-8-validated once its complete declared payload has been
-                // assembled (FIXLEN_RAW completion below). Only a materialized
+                // assembled (FIXLEN_VAL completion below). Only a materialized
                 // (read, not skipped) STRING field is validated - never a blob,
                 // never a skipped field (target_ptr == NULL), and an empty string
                 // (length 0) is trivially valid so it needs no start marker. A
@@ -967,6 +882,7 @@ extern sofab_ret_t sofab_istream_feed (sofab_istream_t *ctx, const void *data, s
                 {
                     // store source length to know how many bytes to consume
                     ctx->fixlen_remaining = length;
+                    ctx->decoder->state = _DECODER_STATE_FIXLEN_VAL;
                 }
                 else
                 {
@@ -980,46 +896,25 @@ extern sofab_ret_t sofab_istream_feed (sofab_istream_t *ctx, const void *data, s
             case _DECODER_STATE_FIXLEN_VAL:
             {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-                if (_read_fixlen_reverse(ctx, *p) > 0)
-                {
-                    // need more data
-                    continue;
-                }
+                if ((_OPT_FIXLENTYPE(ctx->target_opt) <= SOFAB_FIXLENTYPE_FP64
+                        ? _read_fixlen_reverse(ctx, *p) : _read_fixlen(ctx, *p)) > 0)
 #else
                 if (_read_fixlen(ctx, *p) > 0)
+#endif
                 {
                     // need more data
                     continue;
                 }
-#endif /* defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ */
 
 #if !defined(SOFAB_DISABLE_ARRAY_SUPPORT)
-                if (_OPT_FIELDTYPE(ctx->target_opt) == SOFAB_TYPE_FIXLENARRAY)
+                if (_OPT_FIELDTYPE(ctx->target_opt) == SOFAB_TYPE_FIXLENARRAY
+                    && --ctx->target_count > 0)
                 {
-                    ctx->target_count--;
-                    if (ctx->target_count > 0)
-                    {
-                        // restore source length to read next element
-                        ctx->fixlen_remaining = ctx->target_len;
-
-                        // more array elements to read
-                        continue;
-                    }
-                }
-#endif /* !defined(SOFAB_DISABLE_ARRAY_SUPPORT) */
-
-                // go back to idle
-                ctx->decoder->state = _DECODER_STATE_IDLE;
-                break;
-            }
-
-            case _DECODER_STATE_FIXLEN_RAW:
-            {
-                if (_read_fixlen(ctx, *p) > 0)
-                {
-                    // need more data
+                    // restore source length to read next element
+                    ctx->fixlen_remaining = ctx->target_len;
                     continue;
                 }
+#endif /* !defined(SOFAB_DISABLE_ARRAY_SUPPORT) */
 
 #if SOFAB_STRICT_UTF8
                 // The complete string payload has now been assembled: validate
@@ -1028,7 +923,7 @@ extern sofab_ret_t sofab_istream_feed (sofab_istream_t *ctx, const void *data, s
                 // the payload length, so [utf8_start, target_ptr) is the whole
                 // payload. This is cross-chunk-safe: a payload split at a chunk
                 // boundary never reaches here (the read above returns >0 and the
-                // state stays FIXLEN_RAW -> the feed reports INCOMPLETE), so only
+                // state stays FIXLEN_VAL -> the feed reports INCOMPLETE), so only
                 // a payload complete to its declared length is checked. An
                 // end-of-payload truncation (a multi-byte sequence cut short at
                 // the declared length) is therefore INVALID, while an
@@ -1072,63 +967,32 @@ extern sofab_ret_t sofab_istream_feed (sofab_istream_t *ctx, const void *data, s
                 // read array elements (see IDLE state for type check)
                 uint8_t type = _OPT_FIELDTYPE(ctx->target_opt);
 
-                if (count == 0)
-                {
 #if !defined(SOFAB_DISABLE_FIXLEN_SUPPORT)
-                    if (type == SOFAB_TYPE_FIXLENARRAY)
-                    {
-                        // A zero-count fixlen array still carries its fixlen_word,
-                        // so the element subtype IS on the wire: read it (the field
-                        // callback fires there with the full subtype). No payload
-                        // follows for an empty array.
-                        ctx->decoder->state = _DECODER_STATE_FIXLEN_LEN;
-                        break;
-                    }
-#endif /* !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) */
-
-                    // A zero-count varint (integer) array carries no fixlen_word;
-                    // its element width is API-only, so match the field type
-                    // (0x07) without a subtype and finish.
-                    if (_call_field_callback_masked(ctx, 0x07) != SOFAB_RET_OK)
-                    {
-                        goto invalid;
-                    }
-
-                    // An empty array is valid against any capacity >= 0.
-                    if (_bind_array_count(ctx, count) != SOFAB_RET_OK)
-                    {
-                        goto invalid;
-                    }
-
-                    ctx->decoder->state = _DECODER_STATE_IDLE;
+                if (type == SOFAB_TYPE_FIXLENARRAY)
+                {
+                    // A fixlen array binds later, once its fixlen_word is read.
+                    // A zero-count one still carries that word, so the element
+                    // subtype IS on the wire: the field callback fires there with
+                    // the full subtype, and no payload follows.
+                    ctx->decoder->state = _DECODER_STATE_FIXLEN_LEN;
                     break;
                 }
-
-                if (type != SOFAB_TYPE_FIXLENARRAY)
-                {
-                    if (_call_field_callback(ctx) != SOFAB_RET_OK)
-                    {
-                        goto invalid;
-                    }
-
-                    // A varint array is fully bound now: accept a wire count up to
-                    // the destination capacity, reading exactly that many. (Fixlen
-                    // arrays bind later, in _DECODER_STATE_FIXLEN_LEN.)
-                    if (_bind_array_count(ctx, count) != SOFAB_RET_OK)
-                    {
-                        goto invalid;
-                    }
-                }
-
-                if (type == SOFAB_TYPE_VARINTARRAY_UNSIGNED)
-                    ctx->decoder->state = _DECODER_STATE_VARINT_UNSIGNED;
-                else if (type == SOFAB_TYPE_VARINTARRAY_SIGNED)
-                    ctx->decoder->state = _DECODER_STATE_VARINT_SIGNED;
-#if !defined(SOFAB_DISABLE_FIXLEN_SUPPORT)
-                else if (type == SOFAB_TYPE_FIXLENARRAY)
-                    ctx->decoder->state = _DECODER_STATE_FIXLEN_LEN;
 #endif /* !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) */
 
+                _call_field_callback(ctx);
+
+                // A varint array is fully bound now: accept a wire count up to the
+                // destination capacity, reading exactly that many.
+                if (_bind_array_count(ctx, count) != SOFAB_RET_OK)
+                {
+                    goto invalid;
+                }
+
+                ctx->decoder->state =
+                    count == 0 ? _DECODER_STATE_IDLE
+                    : type == SOFAB_TYPE_VARINTARRAY_UNSIGNED
+                        ? _DECODER_STATE_VARINT_UNSIGNED
+                        : _DECODER_STATE_VARINT_SIGNED;
                 break;
             }
 #endif /* !defined(SOFAB_DISABLE_ARRAY_SUPPORT) */
