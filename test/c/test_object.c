@@ -3402,6 +3402,266 @@ static void test_object_sized_wrapper_init_clears_length (void)
 }
 
 //
+// A wrapper array with a declared default (SOFAB_OBJECT_FIELD_SEQUENCE_WITH_IMAGE).
+// One field per element kind that takes one: string, blob, a row of numbers, and a
+// row of strings, which is a holder inside a holder. Every image is a prefix of its
+// holder. `deep` holds the string array again, one struct further down.
+//
+#if !defined(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS)
+typedef struct { uint8_t len; char s[2][8]; } _wd_str_img_t;
+static const _wd_str_img_t _wd_str_img = { 2, { "a", "b" } };
+typedef struct { uint8_t len; struct { uint8_t l; uint8_t b[4]; } e[2]; } _wd_blob_img_t;
+static const _wd_blob_img_t _wd_blob_img = { 2, { { 1, { 7 } }, { 2, { 8, 9 } } } };
+typedef struct { uint8_t len; struct { uint8_t l; uint8_t v[_SZR_ICAP]; } r[2]; } _wd_row_img_t;
+static const _wd_row_img_t _wd_row_img = { 2, { { 1, { 7 } }, { 2, { 8, 0 } } } };
+
+/* [["a","b"],[],["c"]] in a 4-slot matrix of string rows */
+typedef struct { uint8_t len; _szs_holder_t r[4]; } _wd_mat_t;
+typedef struct { uint8_t len; _szs_holder_t r[3]; } _wd_mat_img_t;
+static const _wd_mat_img_t _wd_mat_img = { 3, { { 2, { "a", "b" } }, { 0, { "" } }, { 1, { "c" } } } };
+static const sofab_object_descr_field_t _wd_mat_fields[] = {
+    SOFAB_OBJECT_FIELD_SEQUENCE(0, _wd_mat_t, r[0], SOFAB_OBJECT_FIELDTYPE_SEQUENCE, 0),
+    SOFAB_OBJECT_FIELD_SEQUENCE(1, _wd_mat_t, r[1], SOFAB_OBJECT_FIELDTYPE_SEQUENCE, 0),
+    SOFAB_OBJECT_FIELD_SEQUENCE(2, _wd_mat_t, r[2], SOFAB_OBJECT_FIELDTYPE_SEQUENCE, 0),
+    SOFAB_OBJECT_FIELD_SEQUENCE(3, _wd_mat_t, r[3], SOFAB_OBJECT_FIELDTYPE_SEQUENCE, 0),
+};
+static const sofab_object_descr_t _wd_mat =
+    SOFAB_OBJECT_DESCR_SEQ_SIZED(_wd_mat_fields, 4, _szs_nested, 1, _wd_mat_t, len);
+
+/* a struct with a scalar default of its own and a defaulted string array */
+typedef struct { uint8_t x; _szs_holder_t names; } _wd_deep_t;
+static const uint8_t _wd_deep_img = 7;
+static const sofab_object_descr_t *const _wd_deep_nested[] = {
+    &_szs_holder, SOFAB_OBJECT_DEFAULT_IMAGE(_wd_str_img) };
+static const sofab_object_descr_field_t _wd_deep_fields[] = {
+    SOFAB_OBJECT_FIELD(0, _wd_deep_t, x, SOFAB_OBJECT_FIELDTYPE_UNSIGNED),
+    SOFAB_OBJECT_FIELD_SEQUENCE_WITH_IMAGE(1, _wd_deep_t, names, 0, _wd_str_img),
+};
+static const sofab_object_descr_t _wd_deep = SOFAB_OBJECT_DESCR_WITH_PREFIX_DEFAULTS(
+    _wd_deep_fields, 2, _wd_deep_nested, 2, &_wd_deep_img);
+
+typedef struct {
+    uint8_t tail;
+    _szs_holder_t str; _szb_holder_t blob; _szr_holder_t row; _wd_mat_t mat; _wd_deep_t deep;
+    _szs_holder_t plain;   /* the same holder descriptor as `str`, without a default */
+} _wd_msg_t;
+static const sofab_object_descr_t *const _wd_nested[] = {
+    &_szs_holder, SOFAB_OBJECT_DEFAULT_IMAGE(_wd_str_img),
+    &_szb_holder, SOFAB_OBJECT_DEFAULT_IMAGE(_wd_blob_img),
+    &_szr_holder, SOFAB_OBJECT_DEFAULT_IMAGE(_wd_row_img),
+    &_wd_mat,     SOFAB_OBJECT_DEFAULT_IMAGE(_wd_mat_img),
+    &_wd_deep };
+static const sofab_object_descr_field_t _wd_fields[] = {
+    SOFAB_OBJECT_FIELD_SEQUENCE_WITH_IMAGE(1, _wd_msg_t, str, 0, _wd_str_img),
+    SOFAB_OBJECT_FIELD_SEQUENCE_WITH_IMAGE(2, _wd_msg_t, blob, 2, _wd_blob_img),
+    SOFAB_OBJECT_FIELD_SEQUENCE_WITH_IMAGE(3, _wd_msg_t, row, 4, _wd_row_img),
+    SOFAB_OBJECT_FIELD_SEQUENCE_WITH_IMAGE(4, _wd_msg_t, mat, 6, _wd_mat_img),
+    SOFAB_OBJECT_FIELD_SEQUENCE(5, _wd_msg_t, deep, SOFAB_OBJECT_FIELDTYPE_SEQUENCE, 8),
+    SOFAB_OBJECT_FIELD_SEQUENCE(6, _wd_msg_t, plain, SOFAB_OBJECT_FIELDTYPE_SEQUENCE, 0),
+};
+static const sofab_object_descr_t _wd_msg = SOFAB_OBJECT_DESCR(_wd_fields, 6, _wd_nested, 9);
+
+static sofab_ret_t _wd_decode (void *dst, const uint8_t *buf, size_t len)
+{
+    struct { sofab_istream_t ctx; sofab_object_decoder_t decoder[5]; } d;
+    memset(&d, 0, sizeof(d));
+    d.decoder[0].info  = &_wd_msg;
+    d.decoder[0].dst   = (uint8_t *)dst;
+    d.decoder[0].depth = 4;
+    sofab_istream_init(&d.ctx, sofab_object_field_cb, &d.decoder[0]);
+    return sofab_istream_feed(&d.ctx, buf, len);
+}
+
+/* encode m, decode into a fresh object, and require the same bytes again */
+static size_t _wd_roundtrip (const _wd_msg_t *m, _wd_msg_t *back, uint8_t *out, size_t cap)
+{
+    uint8_t again[256];
+    size_t n = _sz_encode(&_wd_msg, m, out, cap);
+    memset(back, 0xA5, sizeof(*back));
+    TEST_ASSERT_EQUAL(SOFAB_RET_OK, sofab_object_init(&_wd_msg, back));
+    TEST_ASSERT_EQUAL(SOFAB_RET_OK, _wd_decode(back, out, n));
+    TEST_ASSERT_EQUAL_size_t(n, _sz_encode(&_wd_msg, back, again, sizeof(again)));
+    if (n != 0) TEST_ASSERT_EQUAL_MEMORY(out, again, n);   /* Unity refuses length 0 */
+    return n;
+}
+
+static void _wd_init (_wd_msg_t *m)
+{
+    memset(m, 0xFF, sizeof(*m));   /* slots, lengths and padding must not matter */
+    TEST_ASSERT_EQUAL(SOFAB_RET_OK, sofab_object_init(&_wd_msg, m));
+}
+
+static void test_object_wrapper_default_seeded_and_omitted (void)
+{
+    _wd_msg_t m, back;
+    uint8_t out[256] = { 0 };
+    _wd_init(&m);
+    TEST_ASSERT_EQUAL_UINT8(0xFF, m.tail);
+    TEST_ASSERT_EQUAL_UINT8(2, m.str.len);
+    TEST_ASSERT_EQUAL_STRING("a", m.str.s[0]);
+    TEST_ASSERT_EQUAL_STRING("b", m.str.s[1]);
+    TEST_ASSERT_EQUAL_STRING("", m.str.s[2]);
+    TEST_ASSERT_EQUAL_UINT8(2, m.blob.e[1].l);
+    TEST_ASSERT_EQUAL_UINT8(9, m.blob.e[1].b[1]);
+    TEST_ASSERT_EQUAL_UINT8(2, m.row.r[1].l);
+    TEST_ASSERT_EQUAL_UINT8(3, m.mat.len);
+    TEST_ASSERT_EQUAL_STRING("b", m.mat.r[0].s[1]);
+    TEST_ASSERT_EQUAL_UINT8(0, m.mat.r[1].len);
+    TEST_ASSERT_EQUAL_STRING("c", m.mat.r[2].s[0]);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0, m.mat.r[3].len, "slot past the image: element default");
+    TEST_ASSERT_EQUAL_UINT8(7, m.deep.x);
+    TEST_ASSERT_EQUAL_STRING("b", m.deep.names.s[1]);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0, m.plain.len, "the default belongs to the field, not to the holder");
+    TEST_ASSERT_EQUAL_size_t_MESSAGE(0, _wd_roundtrip(&m, &back, out, sizeof(out)),
+        "every array at its default: nothing on the wire");
+    TEST_ASSERT_EQUAL_UINT8(2, back.str.len);
+
+    /* bytes past a terminator, a used length and the array length are no value */
+    memset(&m.str.s[0][2], 'z', 5);
+    m.blob.e[0].b[3] = 99;
+    m.row.r[0].v[2] = 99;
+    strcpy(m.str.s[4], "junk");
+    memset(&m.mat.r[2].s[1], 'z', 7);
+    TEST_ASSERT_EQUAL_size_t(0, _sz_encode(&_wd_msg, &m, out, sizeof(out)));
+}
+
+static void test_object_wrapper_default_explicit_empty (void)
+{
+    _wd_msg_t m, back;
+    uint8_t out[256];
+    static const uint8_t expect[] = {
+        0x0E, 0x07, 0x16, 0x07, 0x1E, 0x07, 0x26, 0x07, 0x2E, 0x0E, 0x07, 0x07 };
+    _wd_init(&m);
+    m.str.len = m.blob.len = m.row.len = m.mat.len = m.deep.names.len = 0;
+    TEST_ASSERT_EQUAL_size_t(sizeof(expect), _wd_roundtrip(&m, &back, out, sizeof(out)));
+    TEST_ASSERT_EQUAL_MEMORY(expect, out, sizeof(expect));
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0, back.str.len, "explicit [] must not decode as the default");
+    TEST_ASSERT_EQUAL_UINT8(0, back.blob.len);
+    TEST_ASSERT_EQUAL_UINT8(0, back.row.len);
+    TEST_ASSERT_EQUAL_UINT8(0, back.mat.len);
+    TEST_ASSERT_EQUAL_UINT8(0, back.deep.names.len);
+}
+
+static void test_object_wrapper_default_elements_against_element_default (void)
+{
+    _wd_msg_t m, back;
+    uint8_t out[256];
+
+    /* the case from the issue: ["a","x"] must keep its first element */
+    _wd_init(&m);
+    strcpy(m.str.s[1], "x");
+    static const uint8_t ax[] = { 0x0E, 0x02, 0x0A, 'a', 0x0A, 0x0A, 'x', 0x07 };
+    TEST_ASSERT_EQUAL_size_t(sizeof(ax), _wd_roundtrip(&m, &back, out, sizeof(out)));
+    TEST_ASSERT_EQUAL_MEMORY(ax, out, sizeof(ax));
+    TEST_ASSERT_EQUAL_STRING("a", back.str.s[0]);
+    TEST_ASSERT_EQUAL_STRING("x", back.str.s[1]);
+
+    /* ["","b"]: an interior element at ITS default is a gap, and decodes as "" */
+    _wd_init(&m);
+    m.str.s[0][0] = '\0';
+    TEST_ASSERT_GREATER_THAN(0, _wd_roundtrip(&m, &back, out, sizeof(out)));
+    TEST_ASSERT_EQUAL_STRING("", back.str.s[0]);
+    TEST_ASSERT_EQUAL_STRING("b", back.str.s[1]);
+
+    /* a prefix and an extension of the default both differ by length alone */
+    _wd_init(&m);
+    m.str.len = 1;
+    TEST_ASSERT_GREATER_THAN(0, _wd_roundtrip(&m, &back, out, sizeof(out)));
+    TEST_ASSERT_EQUAL_UINT8(1, back.str.len);
+    _wd_init(&m);
+    m.str.len = 3;
+    TEST_ASSERT_GREATER_THAN(0, _wd_roundtrip(&m, &back, out, sizeof(out)));
+    TEST_ASSERT_EQUAL_UINT8(3, back.str.len);
+}
+
+static void test_object_wrapper_default_every_kind_differs (void)
+{
+    _wd_msg_t m, back;
+    uint8_t out[256];
+#define _WD_DIFF(change, check) do { \
+        _wd_init(&m); change; \
+        TEST_ASSERT_GREATER_THAN_MESSAGE(0, _wd_roundtrip(&m, &back, out, sizeof(out)), #change); \
+        TEST_ASSERT_TRUE_MESSAGE(check, #change); } while (0)
+    _WD_DIFF(m.str.s[1][1] = 'x', back.str.s[1][0] == 'b' && back.str.s[1][1] == 'x');
+    _WD_DIFF(m.blob.e[1].b[1] = 1, back.blob.e[1].b[1] == 1 && back.blob.e[0].b[0] == 7);
+    _WD_DIFF(m.blob.e[1].l = 1,    back.blob.e[1].l == 1);
+    _WD_DIFF(m.row.r[1].v[1] = 1,  back.row.r[1].v[1] == 1 && back.row.r[0].v[0] == 7);
+    _WD_DIFF(m.row.r[1].l = 1,     back.row.r[1].l == 1);
+    _WD_DIFF(m.mat.r[0].s[1][0] = 'x', back.mat.r[0].s[1][0] == 'x' && back.mat.r[0].s[0][0] == 'a');
+    _WD_DIFF(m.mat.r[0].len = 1,   back.mat.r[0].len == 1 && back.mat.r[2].s[0][0] == 'c');
+    _WD_DIFF(m.mat.r[2].len = 0,   back.mat.len == 3 && back.mat.r[2].len == 0);
+    _WD_DIFF(m.mat.len = 2,        back.mat.len == 2 && back.mat.r[1].len == 0);
+    _WD_DIFF(m.mat.len = 4,        back.mat.len == 4 && back.mat.r[3].len == 0);
+    _WD_DIFF(m.deep.names.len = 1, back.deep.names.len == 1 && back.deep.x == 7);
+    _WD_DIFF(m.deep.x = 0,         back.deep.x == 0 && back.deep.names.len == 2);
+#undef _WD_DIFF
+}
+
+/* Multi-byte everywhere: a 16-bit holder length, a 16-bit row length and 16-bit
+ * elements, with an image that is not zero in its last byte. */
+typedef struct { uint16_t l; uint16_t v[2]; } _ww_row_t;
+typedef struct { uint16_t len; _ww_row_t r[3]; } _ww_rows_t;
+typedef struct { _ww_rows_t rows; } _ww_msg_t;
+
+static void test_object_wrapper_default_multi_byte (void)
+{
+    static const struct { uint16_t len; _ww_row_t r[2]; } img = {
+        2, { { 1, { 0x0102 } }, { 2, { 0x0304, 0x0506 } } } };
+    static const sofab_object_descr_field_t row_fields[] = {
+        SOFAB_OBJECT_FIELD_ARRAY_SIZED(0, _ww_rows_t, r[0].v, r[0].l, SOFAB_OBJECT_FIELDTYPE_ARRAY_UNSIGNED),
+        SOFAB_OBJECT_FIELD_ARRAY_SIZED(1, _ww_rows_t, r[1].v, r[1].l, SOFAB_OBJECT_FIELDTYPE_ARRAY_UNSIGNED),
+        SOFAB_OBJECT_FIELD_ARRAY_SIZED(2, _ww_rows_t, r[2].v, r[2].l, SOFAB_OBJECT_FIELDTYPE_ARRAY_UNSIGNED),
+    };
+    static const sofab_object_descr_t rows =
+        SOFAB_OBJECT_DESCR_SEQ_SIZED(row_fields, 3, NULL, 0, _ww_rows_t, len);
+    static const sofab_object_descr_t *const nested[] = { &rows, SOFAB_OBJECT_DEFAULT_IMAGE(img) };
+    static const sofab_object_descr_field_t fields[] = {
+        SOFAB_OBJECT_FIELD_SEQUENCE_WITH_IMAGE(0, _ww_msg_t, rows, 0, img) };
+    static const sofab_object_descr_t info = SOFAB_OBJECT_DESCR(fields, 1, nested, 2);
+    _ww_msg_t m;
+    uint8_t out[32];
+    sofab_ostream_t o;
+
+    memset(&m, 0xA5, sizeof(m));
+    TEST_ASSERT_EQUAL(SOFAB_RET_OK, sofab_object_init(&info, &m));
+    TEST_ASSERT_EQUAL_UINT16(2, m.rows.len);
+    TEST_ASSERT_EQUAL_UINT16(0x0506, m.rows.r[1].v[1]);
+    sofab_ostream_init(&o, out, sizeof(out), 0, NULL, NULL);
+    TEST_ASSERT_EQUAL(SOFAB_RET_OK, sofab_object_encode(&o, &info, &m));
+    TEST_ASSERT_EQUAL_size_t(0, sofab_ostream_flush(&o));
+
+    m.rows.r[1].v[1] = 0x0406;   /* differs in the last element only */
+    sofab_ostream_init(&o, out, sizeof(out), 0, NULL, NULL);
+    TEST_ASSERT_EQUAL(SOFAB_RET_OK, sofab_object_encode(&o, &info, &m));
+    TEST_ASSERT_GREATER_THAN_size_t(0, sofab_ostream_flush(&o));
+}
+
+/* The generic field macro on a nested struct, in the first nested_list entry. */
+static void test_object_field_macro_on_a_sequence_has_no_image (void)
+{
+    static const sofab_object_descr_field_t fields[] = {
+        SOFAB_OBJECT_FIELD(0, _wd_msg_t, deep, SOFAB_OBJECT_FIELDTYPE_SEQUENCE) };
+    TEST_ASSERT_EQUAL_UINT8(0, fields[0].element_size);
+}
+
+static void test_object_wrapper_default_replaced_when_received_again (void)
+{
+    /* `str` twice, first ["p","q","r"], then ["","s"]: the second one counts alone.
+     * Its gap is "", neither "p" nor the "a" of the default. */
+    static const uint8_t twice[] = {
+        0x0E, 0x02, 0x0A, 'p', 0x0A, 0x0A, 'q', 0x12, 0x0A, 'r', 0x07,
+        0x0E, 0x0A, 0x0A, 's', 0x07 };
+    _wd_msg_t m;
+    _wd_init(&m);
+    TEST_ASSERT_EQUAL(SOFAB_RET_OK, _wd_decode(&m, twice, sizeof(twice)));
+    TEST_ASSERT_EQUAL_UINT8(2, m.str.len);
+    TEST_ASSERT_EQUAL_STRING("", m.str.s[0]);
+    TEST_ASSERT_EQUAL_STRING("s", m.str.s[1]);
+}
+#endif /* !defined(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS) */
+
+
+//
 
 #if !defined(SOFAB_DISABLE_SEQUENCE_SUPPORT) \
     && !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) && !defined(SOFAB_DISABLE_ARRAY_SUPPORT)
@@ -4653,6 +4913,15 @@ int test_object_main (void)
     RUN_TEST(test_object_sized_wrapper_row_decode_stores_length);
 
     RUN_TEST(test_object_sized_wrapper_init_clears_length);
+#if !defined(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS)
+    RUN_TEST(test_object_wrapper_default_seeded_and_omitted);
+    RUN_TEST(test_object_wrapper_default_explicit_empty);
+    RUN_TEST(test_object_wrapper_default_elements_against_element_default);
+    RUN_TEST(test_object_wrapper_default_every_kind_differs);
+    RUN_TEST(test_object_wrapper_default_multi_byte);
+    RUN_TEST(test_object_field_macro_on_a_sequence_has_no_image);
+    RUN_TEST(test_object_wrapper_default_replaced_when_received_again);
+#endif
 
     RUN_TEST(test_object_encode_string_at_bound);
     RUN_TEST(test_object_encode_string_unterminated);

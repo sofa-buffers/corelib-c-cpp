@@ -677,6 +677,24 @@ jobs:
           $RUN ./build/no-encode-bounds/test/c/sofab_vectortest
           $RUN ./build/no-encode-bounds/test/c/sofabtest
 
+      # Wrapper arrays compiled out of object.c. The unit suite describes such arrays
+      # and does not compile here by design; sofabtest_no_seq_array, part of every full
+      # build, covers the switch. This adds the option itself and the vectors.
+      - name: no-object-seq-array
+        run: |
+          cmake -S . -B build/no-seq-array $CM_ARGS -DSOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT=ON
+          cmake --build build/no-seq-array --target sofab_vectortest --parallel $(nproc)
+          $RUN ./build/no-seq-array/test/c/sofab_vectortest
+
+      # Only the default values of wrapper arrays compiled out: the unit suite runs as a
+      # whole, without the tests of those defaults.
+      - name: no-object-seq-array-defaults
+        run: |
+          cmake -S . -B build/no-seq-defaults $CM_ARGS -DSOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS=ON
+          cmake --build build/no-seq-defaults --target sofab_vectortest sofabtest --parallel $(nproc)
+          $RUN ./build/no-seq-defaults/test/c/sofab_vectortest
+          $RUN ./build/no-seq-defaults/test/c/sofabtest
+
       # The hold-back window is a documented, tunable bound (SOFAB_LAZY_SEQ_DEPTH,
       # CORELIB_PLAN §6), so a build that moves it must still pass the suite: the
       # bound costs canonicity past its depth, never validity.

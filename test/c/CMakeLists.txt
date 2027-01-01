@@ -170,3 +170,58 @@ if(NOT SOFAB_SKIP_MAX_ONLY_TESTS
     target_link_libraries(sofabtest_limits unity)
     add_test(NAME test_limits_c COMMAND sofabtest_limits)
 endif()
+
+# ----------------------------------------
+# Object API without wrapper arrays (SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT)
+# ----------------------------------------
+# Recompiles the library sources for the same reason sofabtest_limits does: the
+# switch lives inside object.c, and sofabtest itself is full of wrapper arrays,
+# which that build refuses to compile.
+if(NOT SOFAB_SKIP_MAX_ONLY_TESTS
+   AND NOT CMAKE_SYSTEM_NAME STREQUAL "Generic"
+   AND NOT SOFAB_DISABLE_FIXLEN_SUPPORT
+   AND NOT SOFAB_DISABLE_ARRAY_SUPPORT
+   AND NOT SOFAB_DISABLE_SEQUENCE_SUPPORT)
+    add_executable(sofabtest_no_seq_array
+        test_object_no_seq_array.c
+        ${PROJECT_SOURCE_DIR}/src/istream.c
+        ${PROJECT_SOURCE_DIR}/src/ostream.c
+        ${PROJECT_SOURCE_DIR}/src/utf8.c
+        ${PROJECT_SOURCE_DIR}/src/object.c
+    )
+    target_compile_options(sofabtest_no_seq_array
+        PRIVATE -Wall -Wextra -Wpedantic -Werror -Wno-error=cpp
+    )
+    target_include_directories(sofabtest_no_seq_array
+        PRIVATE ${PROJECT_SOURCE_DIR}/src/include)
+    target_compile_definitions(sofabtest_no_seq_array PRIVATE
+        $<TARGET_PROPERTY:sofabuffers,INTERFACE_COMPILE_DEFINITIONS>
+        SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT
+    )
+    target_link_libraries(sofabtest_no_seq_array unity)
+    add_test(NAME test_no_seq_array_c COMMAND sofabtest_no_seq_array)
+
+    # The same file with a wrapper-array descriptor in it must not compile, and
+    # for that reason: the match is on the name of the assertion in object.h.
+    if(NOT CMAKE_CROSSCOMPILING)
+        add_test(NAME test_no_seq_array_refused
+            COMMAND ${CMAKE_C_COMPILER} -std=c99 -fsyntax-only
+                -DSOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT -DSOFAB_TEST_BUILD_A_HOLDER
+                -I${PROJECT_SOURCE_DIR}/src/include
+                -I$<TARGET_PROPERTY:unity,SOURCE_DIR>/src
+                ${CMAKE_CURRENT_SOURCE_DIR}/test_object_no_seq_array.c)
+        set_tests_properties(test_no_seq_array_refused PROPERTIES
+            PASS_REGULAR_EXPRESSION "a_wrapper_array_needs_SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT_to_be_off")
+
+        # The same for the default values alone: refused with the switch, and accepted
+        # without it, so that the refusal is known to come from the switch.
+        set(_array_default ${CMAKE_C_COMPILER} -std=c99 -fsyntax-only
+            -I${PROJECT_SOURCE_DIR}/src/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_object_array_default_refused.c)
+        add_test(NAME test_array_default_refused
+            COMMAND ${_array_default} -DSOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS)
+        set_tests_properties(test_array_default_refused PROPERTIES
+            PASS_REGULAR_EXPRESSION "an_array_default_needs_SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS_to_be_off")
+        add_test(NAME test_array_default_accepted COMMAND ${_array_default})
+    endif()
+endif()

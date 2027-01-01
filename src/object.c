@@ -85,7 +85,7 @@ static uint64_t _load_uint (const void *p, uint8_t width)
 }
 
 #if !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) || !defined(SOFAB_DISABLE_ARRAY_SUPPORT) \
-    || !defined(SOFAB_DISABLE_SEQUENCE_SUPPORT)
+    || (!defined(SOFAB_DISABLE_SEQUENCE_SUPPORT) && !defined(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT))
 /*! @brief Store @p val as a host-endian unsigned integer of @p width bytes. */
 static void _store_uint (void *p, uint8_t width, uint64_t val)
 {
@@ -100,7 +100,7 @@ static void _store_uint (void *p, uint8_t width, uint64_t val)
         default: break;
     }
 }
-#endif /* fixlen or array or sequence support */
+#endif /* fixlen or array support, or wrapper arrays */
 
 #if !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) || !defined(SOFAB_DISABLE_ARRAY_SUPPORT)
 /*!
@@ -167,8 +167,23 @@ static uint8_t _sized_width (const sofab_object_descr_field_t *field)
 #  define _SOFAB_WITH_UNION 1
 /*! A union descriptor: bit 7 of @c fixed_seq. */
 #  define _IS_UNION(info) ((info)->fixed_seq & SOFAB_OBJECT_UNION)
+#  if !defined(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT)
+#    define _SOFAB_WITH_WRAPPER_ARRAYS 1
 /*! A wrapper-array holder: bit 0 of @c fixed_seq (a union sets bit 7 only). */
-#  define _IS_HOLDER(info) ((info)->fixed_seq & SOFAB_OBJECT_SEQ_HOLDER)
+#    define _IS_HOLDER(info) ((info)->fixed_seq & SOFAB_OBJECT_SEQ_HOLDER)
+#    if !defined(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS)
+#      define _SOFAB_WITH_ARRAY_DEFAULTS 1
+/*! The default image of a wrapper-array field that has one: the entry after the
+ *  holder in @c nested_list. Only ever used as a @c const @c void @c *: an image may
+ *  be less aligned than a descriptor, and a typed pointer would promise otherwise. */
+#      define _ARRAY_DEFAULT(info, field) \
+           ((field)->element_size != 0 \
+               ? (const void *)(info)->nested_list[(field)->nested_idx + 1] : NULL)
+#    endif
+#  else
+/* No holder can exist: its macros do not compile in this build (object.h). */
+#    define _IS_HOLDER(info) 0
+#  endif
 #else
 #  define _IS_UNION(info) 0
 #  define _IS_HOLDER(info) ((info)->fixed_seq)
@@ -211,7 +226,7 @@ static sofab_object_descr_id_t _default_tag(const sofab_object_descr_t *info)
  */
 static size_t _field_count(const sofab_object_descr_t *info)
 {
-#if !defined(SOFAB_DISABLE_SEQUENCE_SUPPORT)
+#if defined(_SOFAB_WITH_WRAPPER_ARRAYS)
     if (_IS_HOLDER(info)) return (size_t)info->count_extent;
 #endif
     return (size_t)(info->count_extent & SOFAB_OBJECT_DESCR_FIELD_COUNT_MAX);
@@ -255,7 +270,7 @@ static const void *_field_default(const sofab_object_descr_t *info,
     return info->default_values;
 }
 
-#if !defined(SOFAB_DISABLE_SEQUENCE_SUPPORT)
+#if defined(_SOFAB_WITH_WRAPPER_ARRAYS)
 /*!
  * @brief Byte width of a wrapper-array holder's element-count member (0 = none).
  *
@@ -341,7 +356,9 @@ static size_t _seq_len (const sofab_object_descr_t *info, const void *obj)
 
     return n;
 }
+#endif /* defined(_SOFAB_WITH_WRAPPER_ARRAYS) */
 
+#if !defined(SOFAB_DISABLE_SEQUENCE_SUPPORT)
 /*!
  * @brief Decode: raise a sized holder's length to cover element id @p id.
  *
@@ -357,10 +374,16 @@ static size_t _seq_len (const sofab_object_descr_t *info, const void *obj)
  *
  * "Present" is an element that was actually **bound** as an element — the call
  * site decides that, and an element skipped under §7.3 never gets here.
+ *
+ * Without wrapper arrays (@c SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT) only the
+ * union's half of this is left: recording the tag.
  */
 static void _seq_len_observe (const sofab_object_descr_t *info,
                               uint8_t *dst, sofab_id_t id)
 {
+#if !defined(_SOFAB_WITH_WRAPPER_ARRAYS)
+    if (_IS_UNION(info)) _TAG_W(dst) = (sofab_object_descr_id_t)id;
+#else
     uint8_t width = _seq_len_width(info);
     size_t off, len;
 
@@ -389,6 +412,7 @@ static void _seq_len_observe (const sofab_object_descr_t *info,
     if (width & (SOFAB_OBJECT_UNION >> SOFAB_OBJECT_SEQ_LEN_SHIFT))
         _TAG_W(dst) = (sofab_object_descr_id_t)id;
 #endif
+#endif /* !defined(_SOFAB_WITH_WRAPPER_ARRAYS) */
 }
 
 #endif /* !defined(SOFAB_DISABLE_SEQUENCE_SUPPORT) */
@@ -602,13 +626,19 @@ static void _store_used (const sofab_object_descr_field_t *field, uint8_t *dst, 
  *              SEQUENCE, the nested descriptor).
  * @param field Field descriptor.
  * @param src   Object being encoded.
+ * @param ref   Default image of the wrapper array @p src is a holder of, or NULL:
+ *              the element is then compared with that image instead of the
+ *              element default.
  * @return 1 when the field equals its default, 0 otherwise.
  */
 static int _field_is_default (
     const sofab_object_descr_t *info,
     const sofab_object_descr_field_t *field,
-    const void *src)
+    const void *src,
+    const void *ref)
 {
+    const void *val = CAST_TO(const void *, src, field->offset);
+
 #if defined(_SOFAB_WITH_UNION)
     /* The union rule, decided here for both callers -- encode, and the SEQUENCE
      * branch below one level up -- so neither loop tests the tag itself:
@@ -633,75 +663,77 @@ static int _field_is_default (
     if (field->type == SOFAB_OBJECT_FIELDTYPE_SEQUENCE)
     {
         const sofab_object_descr_t *ninfo = info->nested_list[field->nested_idx];
-        const void *nsrc = CAST_TO(const void *, src, field->offset);
+        const void *nref = NULL;
+        size_t nfields = _field_count(ninfo);
 
+#if defined(_SOFAB_WITH_WRAPPER_ARRAYS)
         if (_seq_len_width_masked(ninfo) != 0)
         {
-            /* Sized wrapper holder: the length IS the value (§5.1), so the test is
-             * "is the array empty?" and nothing else -- exactly like a sized blob
-             * or a sized array. Scanning the slots would be wrong twice over: their
-             * content past the used length is indeterminate, and a non-empty
-             * all-default array such as ["", ""] is NOT the empty array and must
-             * keep its final element. The holder carries no default image
-             * (SOFAB_OBJECT_DESCR_SEQ_SIZED passes NULL), so its declared default
-             * is the empty array. */
-            return _seq_len(ninfo, nsrc) == 0;
+            /* Sized wrapper holder: the length is part of the value (§5.1) and is
+             * compared first, exactly like a sized blob or a sized array. Slots
+             * past it are indeterminate and never looked at. Without an image the
+             * default is the empty array, so the length alone decides -- a
+             * non-empty all-default array such as ["", ""] is NOT the empty array.
+             * With one, the used elements are compared with the image, and an
+             * array element passes its part of the image on. */
+#if defined(_SOFAB_WITH_ARRAY_DEFAULTS)
+            nref = ref != NULL ? CAST_TO(const void *, ref, field->offset)
+                               : _ARRAY_DEFAULT(info, field);
+#endif
+            nfields = _seq_len(ninfo, val);
+            if (nfields != (nref != NULL ? _seq_len(ninfo, nref) : 0u)) return 0;
         }
-
-        const size_t nfields = _field_count(ninfo);
+        else
+        {
+            /* A struct or union element takes its default from its own type, so an
+             * image with such elements is a descriptor this library does not read. */
+            assert(ref == NULL);
+        }
+#endif
 
         for (size_t i = 0; i < nfields; i++)
         {
-            if (!_field_is_default(ninfo, &ninfo->field_list[i], nsrc))
+            if (!_field_is_default(ninfo, &ninfo->field_list[i], val, nref))
                 return 0;
         }
         return 1;
     }
 #endif /* !defined(SOFAB_DISABLE_SEQUENCE_SUPPORT) */
 
-    const void *defaults = _field_default(info, field);
-    const void *val = CAST_TO(const void *, src, field->offset);
+    const void *defaults = ref != NULL ? ref : _field_default(info, field);
 
 #if !defined(SOFAB_DISABLE_FIXLEN_SUPPORT)
     if (field->type == SOFAB_OBJECT_FIELDTYPE_STRING)
     {
-        const char *s = (const char *)val;
-        if (defaults != NULL)
-        {
-            return strncmp(s, CAST_TO(const char *, defaults, field->offset),
-                           field->size) == 0;
-        }
-        /* No default image: the implicit default is the empty string. */
-        return field->size == 0 || s[0] == '\0';
+        /* No default image: the implicit default is the empty string. A literal ""
+         * to compare with would be a byte of RAM on AVR. */
+        if (defaults == NULL) return *(const char *)val == '\0';
+        return strncmp((const char *)val, CAST_TO(const char *, defaults, field->offset),
+                       field->size) == 0;
     }
 #endif
 
+    size_t size = field->size;
 #if !defined(SOFAB_DISABLE_FIXLEN_SUPPORT) || !defined(SOFAB_DISABLE_ARRAY_SUPPORT)
+    if (_sized_width(field) != 0)
     {
-        uint8_t width = _sized_width(field);
-        if (width != 0)
-        {
-            /* Sized blob / sized array: length first (§3 -- the length is the
-             * value), then the used prefix against the default image. A blob is
-             * an array of one-byte elements here. Without a default image the
-             * logical default is the empty value. The buffer past the used length
-             * is indeterminate and never influences the decision. */
-            const size_t used = _used_count(field, src);
+        /* Sized blob / sized array: length first (§3 -- the length is the value),
+         * then the used prefix. A blob is an array of one-byte elements here.
+         * Without a declared default the implicit one is the empty value. The
+         * buffer past the used length is indeterminate and never influences the
+         * decision. */
+        const size_t used = _used_count(field, src);
 
-            if (defaults == NULL) return used == 0;
-            if (_used_count(field, defaults) != used) return 0;
-            return memcmp(CAST_TO(const void *, defaults, field->offset), val,
-                          used * _elem_size(field)) == 0;
-        }
+        if (used != (defaults != NULL ? _used_count(field, defaults) : 0u)) return 0;
+        size = used * _elem_size(field);
     }
 #endif /* fixlen or array support */
 
     if (defaults != NULL)
     {
-        return memcmp(CAST_TO(const void *, defaults, field->offset),
-                      val, field->size) == 0;
+        return memcmp(CAST_TO(const void *, defaults, field->offset), val, size) == 0;
     }
-    return _iszero(val, field->size);
+    return _iszero(val, size);
 }
 
 extern sofab_ret_t sofab_object_init (
@@ -711,13 +743,14 @@ extern sofab_ret_t sofab_object_init (
     assert(info != NULL);
     assert(obj != NULL);
 
-#if !defined(SOFAB_DISABLE_SEQUENCE_SUPPORT)
+#if defined(_SOFAB_WITH_WRAPPER_ARRAYS)
     /* A sized wrapper holder's element-count member sits at offset 0 of the holder
      * and no field descriptor covers it (offset, size), so the loop below never
      * reaches it -- the same blind spot the sized blob had in issue #106. Clear it:
-     * the holder carries no default image, so its declared default is the empty
-     * array, i.e. length 0. This is also the §7.4 reset a re-opened wrapper runs,
-     * which is what keeps a replaced array from reporting the previous length. */
+     * initialising a holder always empties it, and a declared default is laid over
+     * it by the enclosing object, below. This is also the §7.4 reset a re-opened
+     * wrapper runs, which is what keeps a replaced array from reporting the
+     * previous length. */
     {
         uint8_t seq_width = _seq_len_width(info);
         if (seq_width != 0)
@@ -725,7 +758,7 @@ extern sofab_ret_t sofab_object_init (
             _store_uint(CAST_TO(void *, obj, _SEQ_LEN_OFFSET), seq_width, 0);
         }
     }
-#endif /* !defined(SOFAB_DISABLE_SEQUENCE_SUPPORT) */
+#endif /* defined(_SOFAB_WITH_WRAPPER_ARRAYS) */
 
 #if defined(_SOFAB_WITH_UNION)
     /* A union holds `default_id` at that option's default: the tag first, then
@@ -734,11 +767,12 @@ extern sofab_ret_t sofab_object_init (
         _TAG_W(obj) = _default_tag(info);
 #endif
 
-    const size_t nfields = _field_count(info);
+    size_t nfields = _field_count(info);
 
-    for (size_t i = 0; i < nfields; i++)
+    /* Backwards, because counting down to zero is the smaller loop. */
+    while (nfields-- != 0)
     {
-        const sofab_object_descr_field_t *field = &info->field_list[i];
+        const sofab_object_descr_field_t *field = &info->field_list[nfields];
 
 #if defined(_SOFAB_WITH_UNION) && !defined(SOFAB_DISABLE_FIXLEN_SUPPORT)
         /* A union's BLOB option must carry its length
@@ -765,10 +799,23 @@ extern sofab_ret_t sofab_object_init (
          * with the feature, as it already does in _field_is_default and encode. */
         if (field->type == SOFAB_OBJECT_FIELDTYPE_SEQUENCE)
         {
-            const sofab_object_descr_t *nested_info = info->nested_list[field->nested_idx];
-            void *nested_obj = CAST_TO(void *, obj, field->offset);
+            sofab_object_init(info->nested_list[field->nested_idx],
+                              CAST_TO(void *, obj, field->offset));
 
-            sofab_object_init(nested_info, nested_obj);
+#if defined(_SOFAB_WITH_ARRAY_DEFAULTS)
+            /* A wrapper array with a declared default: the call above emptied it,
+             * now the image goes over its used part. Done for the field and not for
+             * the holder itself, so that initialising a HOLDER always empties it --
+             * which is what a wrapper opened on the wire needs (§7.4), and what
+             * lets an explicit [] override a non-empty default. */
+            if (field->element_size != 0)
+            {
+                /* An un-sized holder has no length to compare the image by. */
+                assert(_seq_len_width_masked(info->nested_list[field->nested_idx]) != 0);
+                memcpy(CAST_TO(void *, obj, field->offset),
+                       info->nested_list[field->nested_idx + 1], field->size);
+            }
+#endif
         }
         else
 #endif /* !defined(SOFAB_DISABLE_SEQUENCE_SUPPORT) */
@@ -845,11 +892,13 @@ extern sofab_ret_t sofab_object_encode (
 #if !defined(SOFAB_DISABLE_SEQUENCE_SUPPORT)
     count = _field_count(info);
     last  = (size_t)-1;
+#if defined(_SOFAB_WITH_WRAPPER_ARRAYS)
     if (_IS_HOLDER(info))
     {
         count = _seq_len(info, src);
         last  = count - 1u;   /* count == 0 -> SIZE_MAX, and the loop never runs */
     }
+#endif
 #  define _SOFAB_FIELD_COUNT count
 #  define _SOFAB_ELEMENT_HELD(i) ((i) == last)
 #else
@@ -880,7 +929,7 @@ extern sofab_ret_t sofab_object_encode (
          * either, both leaving an id gap the decoder refills from the element
          * default.
          */
-        if (!_SOFAB_ELEMENT_HELD(i) && _field_is_default(info, field, src))
+        if (!_SOFAB_ELEMENT_HELD(i) && _field_is_default(info, field, src, NULL))
         {
             // Field value matches its default, skip serialization
             continue;
@@ -1272,7 +1321,7 @@ extern void sofab_object_field_cb (sofab_istream_t *ctx, sofab_id_t id, size_t s
         return;
     }
 
-#if !defined(SOFAB_DISABLE_SEQUENCE_SUPPORT)
+#if defined(_SOFAB_WITH_WRAPPER_ARRAYS)
     // No descriptor field matched this id. A message treats an unknown id as a
     // forward-compatible field and skips it. But a fixed-count sequence holder's
     // fields ARE the element slots 0..field_count-1, so an unmatched id is an
@@ -1324,5 +1373,5 @@ extern void sofab_object_field_cb (sofab_istream_t *ctx, sofab_id_t id, size_t s
             sofab_istream_invalidate(ctx);
         }
     }
-#endif /* !defined(SOFAB_DISABLE_SEQUENCE_SUPPORT) */
+#endif /* defined(_SOFAB_WITH_WRAPPER_ARRAYS) */
 }

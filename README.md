@@ -226,6 +226,8 @@ listed under [Footprint](#footprint).
 | `SOFAB_DISABLE_INT64_SUPPORT` | CMake option | off | Narrow scalar varints from 64-bit to 32-bit (drops the `u64`/`i64` helpers) |
 | `SOFAB_DISABLE_INTEGER_OVERFLOW_CHECK` | CMake option | off | Skip integer overflow checks when decoding (smaller/faster, less safe) |
 | `SOFAB_DISABLE_ENCODE_BOUNDS` | CMake option | off | Do not refuse a string that fills its `char[maxlen + 1]` without a terminator when encoding. Blob lengths and array counts are limited to the capacity either way |
+| `SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT` | CMake option | off | Drop arrays of `string`, `blob`, `struct`, `union` and `array` from the object API. Structs, unions and scalar arrays stay. A schema with such an array then does not compile. Together with `SOFAB_DISABLE_ARRAY_SUPPORT` it leaves structs and no arrays |
+| `SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS` | CMake option | off | Drop default values of arrays of `string`, `blob` and `array` from the object API. The arrays stay and start empty. A schema with such a default then does not compile |
 | `SOFAB_DISABLE_OBJECT_API` | CMake option | off | Exclude the descriptor-driven object API (`object.c`) and leave the bare stream corelib |
 
 > **A build without a wire type rejects every message that contains it, even in a field you do
@@ -422,14 +424,14 @@ Size of the C library (`.text`, compiled with `-Os`), measured by
 
 | Architecture | Full | Full, strings checked | Minimal | Minimal, without object API |
 | - | -: | -: | -: | -: |
-| ARMv6-m | 3.6 KB | 3.9 KB | 1.1 KB | 0.7 KB |
+| ARMv6-m | 3.7 KB | 3.9 KB | 1.1 KB | 0.7 KB |
 | ARMv7-m+fp.dp | 3.6 KB | 3.8 KB | 1.1 KB | 0.7 KB |
-| RV32IMC | 4.6 KB | 4.9 KB | 1.4 KB | 0.9 KB |
-| atmega8 | 6.9 KB | 7.3 KB | 2.4 KB | 1.6 KB |
+| RV32IMC | 4.7 KB | 5.0 KB | 1.4 KB | 0.9 KB |
+| atmega8 | 7.0 KB | 7.4 KB | 2.4 KB | 1.6 KB |
 
 *Minimal* is without fixed-length fields, arrays, sequences and integer overflow checks, with
 the `SMALL` descriptor profile. The AVR figures need `-mcall-prologues`, which the CMake build
-sets; without it the full build is about 850 bytes larger.
+sets; without it the full build is about 820 bytes larger.
 
 #### What each switch is worth
 
@@ -438,19 +440,21 @@ add up.
 
 | Switch | `.text` | delta |
 | - | -: | -: |
-| *(full, the baseline)* | 3718&nbsp;B | — |
-| `SOFAB_DISABLE_OBJECT_API` | 2078&nbsp;B | **−1640&nbsp;B** |
-| `SOFAB_DISABLE_SEQUENCE_SUPPORT` | 2782&nbsp;B | **−936&nbsp;B** |
-| `SOFAB_DISABLE_ARRAY_SUPPORT` | 2920&nbsp;B | −798&nbsp;B |
-| `SOFAB_DISABLE_FIXLEN_SUPPORT` | 2946&nbsp;B | −772&nbsp;B |
-| `SOFAB_DISABLE_INT64_SUPPORT` | 3420&nbsp;B | −298&nbsp;B |
-| `SOFAB_DISABLE_LAZY_SEQ_SUPPORT` | 3546&nbsp;B | −172&nbsp;B |
-| `SOFAB_DISABLE_FP64_SUPPORT` | 3638&nbsp;B | −80&nbsp;B |
-| `SOFAB_DISABLE_INTEGER_OVERFLOW_CHECK` | 3662&nbsp;B | −56&nbsp;B |
-| `SOFAB_OBJECT_DESCR_PROFILE=…_BIG` | 3726&nbsp;B | +8&nbsp;B |
-| `SOFAB_ENABLE_SKIP_COUNTER` | 3736&nbsp;B | +18&nbsp;B |
-| `SOFAB_OBJECT_DESCR_PROFILE=…_SMALL` | 3738&nbsp;B | +20&nbsp;B |
-| `SOFAB_ENABLE_STRICT_UTF8` | 3976&nbsp;B | +258&nbsp;B |
+| *(full, the baseline)* | 3786&nbsp;B | — |
+| `SOFAB_DISABLE_OBJECT_API` | 2078&nbsp;B | **−1708&nbsp;B** |
+| `SOFAB_DISABLE_SEQUENCE_SUPPORT` | 2766&nbsp;B | **−1020&nbsp;B** |
+| `SOFAB_DISABLE_ARRAY_SUPPORT` | 2996&nbsp;B | −790&nbsp;B |
+| `SOFAB_DISABLE_FIXLEN_SUPPORT` | 3012&nbsp;B | −774&nbsp;B |
+| `SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT` | 3484&nbsp;B | −302&nbsp;B |
+| `SOFAB_DISABLE_INT64_SUPPORT` | 3484&nbsp;B | −302&nbsp;B |
+| `SOFAB_DISABLE_LAZY_SEQ_SUPPORT` | 3614&nbsp;B | −172&nbsp;B |
+| `SOFAB_DISABLE_FP64_SUPPORT` | 3706&nbsp;B | −80&nbsp;B |
+| `SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS` | 3712&nbsp;B | −74&nbsp;B |
+| `SOFAB_DISABLE_INTEGER_OVERFLOW_CHECK` | 3730&nbsp;B | −56&nbsp;B |
+| `SOFAB_OBJECT_DESCR_PROFILE=…_BIG` | 3790&nbsp;B | +4&nbsp;B |
+| `SOFAB_OBJECT_DESCR_PROFILE=…_SMALL` | 3792&nbsp;B | +6&nbsp;B |
+| `SOFAB_ENABLE_SKIP_COUNTER` | 3804&nbsp;B | +18&nbsp;B |
+| `SOFAB_ENABLE_STRICT_UTF8` | 4044&nbsp;B | +258&nbsp;B |
 
 #### The C++ wrapper on bare metal
 

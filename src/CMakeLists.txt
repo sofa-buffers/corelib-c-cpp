@@ -89,6 +89,23 @@ if(SOFAB_DISABLE_ENCODE_BOUNDS)
     target_compile_definitions(sofabuffers PUBLIC SOFAB_DISABLE_ENCODE_BOUNDS)
 endif()
 
+# Wrapper arrays (string, blob, struct, union and array elements) in the object
+# API. A footprint switch for a schema that has structs but no such array: it
+# removes code from object.c only, the stream API and the C++ wrapper keep them.
+# PUBLIC because the public header refuses a wrapper-array descriptor with it.
+option(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT
+    "Exclude arrays of string, blob, struct, union and array from the object API" OFF)
+if(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT)
+    target_compile_definitions(sofabuffers PUBLIC SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT)
+endif()
+
+# Only the default values of such arrays. PUBLIC for the same reason.
+option(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS
+    "Exclude default values of arrays of string, blob and array from the object API" OFF)
+if(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS)
+    target_compile_definitions(sofabuffers PUBLIC SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS)
+endif()
+
 # The object descriptor width profile is configured the same way, and for the
 # same reason applied PUBLIC: SOFAB_OBJECT_DESCR_PROFILE selects the integer
 # widths of sofab_object_descr_field_t in the *public* header, so the library and
