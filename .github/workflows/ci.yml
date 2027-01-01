@@ -453,37 +453,24 @@ jobs:
         if: always()
         run: utils/ci/build-one.sh minimal-noobj
 
-  # ---- moved from build-gcc-avr.yaml
-  # Every job below carries a timeout-minutes. A hung step must fail fast and
-  # name itself: the account's Actions concurrency is 20, and one wedged job is a
-  # slot everyone else waits on -- for six hours, at GitHub's 360-minute default.
-  # The values are roughly 4x the job's observed runtime, so a slow runner still
-  # passes and only a genuine wedge is cut off.
+  # The library for the smallest AVR. Its tests do not fit there; avr-test runs them.
   avr:
     needs: [gate]
-    if: github.event_name == 'workflow_dispatch'
-    name: Build (${{ matrix.mcu }})
+    name: Build (atmega8)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-
-    strategy:
-      fail-fast: false
-      matrix:
-        mcu: [ atmega8 ]
-
-    # Everything that differs per target lives here; the build steps below
-    # are identical in every workflow and delegate to build-one.sh.
+    timeout-minutes: 10
     env:
       SOFAB_TARGET_KIND: baremetal
-      # These targets build the test image for `full` only.
-      SOFAB_VERIFY_CONFIGS: full
+      SOFAB_BUILD_TARGET: sofabuffers
+      SOFAB_VERIFY_C: 0
       SOFAB_CMAKE_ARGS: |
-        -DCMAKE_SYSTEM_PROCESSOR=avr
-        -DAVR_MCU=${{ matrix.mcu }}
         -DCMAKE_TOOLCHAIN_FILE=utils/avr/toolchain-avr.cmake
+        -DAVR_MCU=atmega8
         -DCMAKE_BUILD_TYPE=Release
         -DSOFAB_ENABLE_CPP=OFF
         -DSOFAB_ENABLE_BENCH=OFF
+        -DSOFAB_BUILD_TESTS=OFF
+        -DSOFAB_INSTALL=OFF
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -501,14 +488,6 @@ jobs:
           echo "::error::apt-get failed after 3 attempts"
           exit 1
 
-      # sofab_config_target picks what is buildable: the whole project for
-      # `full`, the library alone for the rest (see build-config.sh — a reduced
-      # configuration cannot build the max-only unit tests, and the test image is
-      # not worth linking four times for a target that never runs it).
-
-      # The four configurations are steps, not a matrix axis: one toolchain
-      # install serves all four, and `if: always()` keeps a failing one from
-      # hiding the others. Each still reports its own name, duration and log.
       - name: full
         if: always()
         run: utils/ci/build-one.sh full
@@ -524,6 +503,50 @@ jobs:
       - name: minimal-noobj
         if: always()
         run: utils/ci/build-one.sh minimal-noobj
+
+  # The only run of the unit tests where size_t has 16 bits.
+  avr-test:
+    needs: [gate]
+    name: Test (AVR, 16-bit size_t)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SOFAB_TARGET_KIND: hosted # builds the tests for both configurations
+      SOFAB_RUN_TESTS: 1
+      SOFAB_CMAKE_ARGS: |
+        -DCMAKE_TOOLCHAIN_FILE=utils/avr/toolchain-avr.cmake
+        -DAVR_MCU=atmega2560
+        -DAVR_DOUBLE64=ON
+        -DCMAKE_CROSSCOMPILING_EMULATOR=${{ github.workspace }}/run-sim
+        -DCMAKE_BUILD_TYPE=Release
+        -DSOFAB_ENABLE_CPP=OFF
+        -DSOFAB_ENABLE_BENCH=OFF
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install AVR toolchain and simulator
+        run: |
+          for i in 1 2 3; do
+            sudo apt-get update \
+              && sudo apt-get install -y --no-install-recommends \
+                   avr-libc gcc-avr binutils-avr cmake make gcc libc6-dev libsimavr-dev libelf-dev \
+              && exit 0
+            echo "::warning::apt attempt $i failed, retrying in 15s"
+            sleep 15
+          done
+          echo "::error::apt-get failed after 3 attempts"
+          exit 1
+
+      - name: Build the simulator
+        run: cc -O2 -Wall -Wextra -Werror -o run-sim utils/avr/run-sim.c -lsimavr -lelf
+
+      - name: full
+        run: utils/ci/build-one.sh full
+
+      - name: full-strict
+        if: always()
+        run: utils/ci/build-one.sh full-strict
 
   # ---- moved from build-feature-matrix.yaml
   # Every job below carries a timeout-minutes. A hung step must fail fast and
