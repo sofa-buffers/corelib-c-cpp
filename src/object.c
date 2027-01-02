@@ -171,7 +171,7 @@ static uint8_t _sized_width (const sofab_object_descr_field_t *field)
 #    define _SOFAB_WITH_WRAPPER_ARRAYS 1
 /*! A wrapper-array holder: bit 0 of @c fixed_seq (a union sets bit 7 only). */
 #    define _IS_HOLDER(info) ((info)->fixed_seq & SOFAB_OBJECT_SEQ_HOLDER)
-#    if !defined(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS)
+#    if !defined(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS) && !defined(SOFAB_DISABLE_OBJECT_DEFAULTS)
 #      define _SOFAB_WITH_ARRAY_DEFAULTS 1
 /*! The default image of a wrapper-array field that has one: the entry after the
  *  holder in @c nested_list. Only ever used as a @c const @c void @c *: an image may
@@ -207,11 +207,15 @@ static uint8_t _sized_width (const sofab_object_descr_field_t *field)
  * Out of line rather than a macro: its two callers (init and the ≠-default
  * test) share one body, which is the smaller image on the footprint targets.
  */
+#if defined(SOFAB_DISABLE_OBJECT_DEFAULTS)
+#  define _default_tag(info) 0u
+#else
 static sofab_object_descr_id_t _default_tag(const sofab_object_descr_t *info)
 {
     return info->default_values
         ? *(const sofab_object_descr_id_t *)info->default_values : 0u;
 }
+#endif
 #endif
 
 /*!
@@ -232,6 +236,10 @@ static size_t _field_count(const sofab_object_descr_t *info)
     return (size_t)(info->count_extent & SOFAB_OBJECT_DESCR_FIELD_COUNT_MAX);
 }
 
+#if defined(SOFAB_DISABLE_OBJECT_DEFAULTS)
+/* No descriptor carries an image: the macros that take one do not compile (object.h). */
+#  define _field_default(info, field) ((void)(info), (const void *)NULL)
+#else
 /*!
  * @brief Bytes of the object that @ref sofab_object_descr_t::default_values
  *        covers, 0 for "the whole object".
@@ -269,6 +277,7 @@ static const void *_field_default(const sofab_object_descr_t *info,
     if (extent != 0 && (size_t)field->offset + (size_t)field->size > extent) return NULL;
     return info->default_values;
 }
+#endif /* !defined(SOFAB_DISABLE_OBJECT_DEFAULTS) */
 
 #if defined(_SOFAB_WITH_WRAPPER_ARRAYS)
 /*!

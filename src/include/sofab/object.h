@@ -213,6 +213,17 @@ extern "C" {
     { id, offsetof(obj, field) + SOFAB_OBJECT_ASSERT_FITS_PROFILE(obj, field, id), \
       sizeof(((obj *)0)->field), idx, type, 0 }
 
+/*! @cond INTERNAL */
+#if defined(SOFAB_DISABLE_OBJECT_DEFAULTS)
+/* 0 when @p ok holds, else a build error that names the switch. A build without
+ * default values would seed such a field with zero and omit it at zero, while the
+ * other side reads the omission as the declared default. */
+#  define _SOFAB_OBJECT_NO_DEFAULTS(ok) \
+    (0u * sizeof(struct { int a_default_value_needs_SOFAB_DISABLE_OBJECT_DEFAULTS_to_be_off \
+            : (ok) ? 1 : -1; }))
+#endif
+/*! @endcond */
+
 /*!
  * @brief Build the field descriptor of a wrapper array that has a default.
  *
@@ -246,8 +257,12 @@ extern "C" {
  * @param idx    Index of the holder descriptor in the @c nested_list.
  * @param image  The default image object (not a pointer to it).
  */
-#if defined(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS) || defined(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT)
-/* The image would be ignored, and both sides would disagree about an omitted field. */
+/* Without the code that reads it the image would be ignored, and both sides would
+ * disagree about an omitted field. */
+#if defined(SOFAB_DISABLE_OBJECT_DEFAULTS)
+#  define SOFAB_OBJECT_FIELD_SEQUENCE_WITH_IMAGE(id, obj, field, idx, image) \
+    { 0, 0, 0, 0, 0, _SOFAB_OBJECT_NO_DEFAULTS(0) }
+#elif defined(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS) || defined(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT)
 #  define SOFAB_OBJECT_FIELD_SEQUENCE_WITH_IMAGE(id, obj, field, idx, image) \
     { 0, 0, 0, 0, 0, 0u * sizeof(char[ \
       an_array_default_needs_SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS_to_be_off ? 1 : -1]) }
@@ -449,9 +464,14 @@ extern "C" {
  *                       one longer than the extent byte would be read as the whole
  *                       object and past its own end.
  */
-#define SOFAB_OBJECT_DESCR_WITH_DEFAULTS(field_list, field_count,nested_list, nested_count, default_struct) \
+#if defined(SOFAB_DISABLE_OBJECT_DEFAULTS)
+#  define SOFAB_OBJECT_DESCR_WITH_DEFAULTS(field_list, field_count, nested_list, nested_count, default_struct) \
+    { 0, 0, 0, 0, 0, _SOFAB_OBJECT_NO_DEFAULTS(0) }
+#else
+#  define SOFAB_OBJECT_DESCR_WITH_DEFAULTS(field_list, field_count,nested_list, nested_count, default_struct) \
     { (field_list), (nested_list), (default_struct), \
       SOFAB_OBJECT_DESCR_COUNT_WORD(field_count, sizeof(*(default_struct))), (nested_count), 0 }
+#endif
 
 /*!
  * @brief Build an object descriptor whose default image is a PREFIX of the object.
@@ -476,11 +496,16 @@ extern "C" {
  * @param nested_count   Number of entries in @p nested_list.
  * @param default_prefix Pointer to a prefix of the object holding the field defaults.
  */
-#define SOFAB_OBJECT_DESCR_WITH_PREFIX_DEFAULTS(field_list, field_count, nested_list, nested_count, default_prefix) \
+#if defined(SOFAB_DISABLE_OBJECT_DEFAULTS)
+#  define SOFAB_OBJECT_DESCR_WITH_PREFIX_DEFAULTS(field_list, field_count, nested_list, nested_count, default_prefix) \
+    { 0, 0, 0, 0, 0, _SOFAB_OBJECT_NO_DEFAULTS(0) }
+#else
+#  define SOFAB_OBJECT_DESCR_WITH_PREFIX_DEFAULTS(field_list, field_count, nested_list, nested_count, default_prefix) \
     { (field_list), (nested_list), (default_prefix), \
       SOFAB_OBJECT_DESCR_COUNT_WORD(field_count, sizeof(*(default_prefix)) \
                                 + SOFAB_OBJECT_ASSERT_EXTENT(sizeof(*(default_prefix)))), \
       (nested_count), 0 }
+#endif
 
 /*!
  * @name Wrapper-array holder marker (@ref sofab_object_descr_t::fixed_seq)
@@ -730,11 +755,21 @@ extern "C" {
 #else
 #  define _SOFAB_OBJECT_UNION_BIT SOFAB_OBJECT_UNION
 #endif
+/* Without default values a fresh union always holds tag 0, so an image -- another
+ * `default_id`, or a default of that option -- is refused. Only a literal NULL
+ * gives the conditional the type of its other operand and passes. */
+#if defined(SOFAB_DISABLE_OBJECT_DEFAULTS)
+#  define _SOFAB_OBJECT_UNION_IMAGE_CHECK(image) \
+    _SOFAB_OBJECT_NO_DEFAULTS(sizeof(*(1 ? (int (*)[2])0 : (image))) == sizeof(int[2]))
+#else
+#  define _SOFAB_OBJECT_UNION_IMAGE_CHECK(image) 0u
+#endif
 /*! @endcond */
 #define SOFAB_OBJECT_DESCR_UNION(field_list, field_count, nested_list, nested_count, default_image, obj, tfield) \
     { (field_list), (nested_list), (const void *)(default_image), \
       SOFAB_OBJECT_DESCR_COUNT_WORD(field_count, 0u), (nested_count), \
       (uint8_t)(_SOFAB_OBJECT_UNION_BIT \
+                | _SOFAB_OBJECT_UNION_IMAGE_CHECK(default_image) \
                 | 0u * sizeof(struct { int tag_member_must_have_the_width_of_sofab_object_descr_id_t \
                         : sizeof(((obj *)0)->tfield) == sizeof(sofab_object_descr_id_t) ? 1 : -1; }) \
                 | SOFAB_OBJECT_ASSERT_LEN_FIRST(obj, tfield)) }

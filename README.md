@@ -228,6 +228,7 @@ listed under [Footprint](#footprint).
 | `SOFAB_DISABLE_ENCODE_BOUNDS` | CMake option | off | Do not refuse a string that fills its `char[maxlen + 1]` without a terminator when encoding. Blob lengths and array counts are limited to the capacity either way |
 | `SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT` | CMake option | off | Drop arrays of `string`, `blob`, `struct`, `union` and `array` from the object API. Structs, unions and scalar arrays stay. A schema with such an array then does not compile. Together with `SOFAB_DISABLE_ARRAY_SUPPORT` it leaves structs and no arrays |
 | `SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS` | CMake option | off | Drop default values of arrays of `string`, `blob` and `array` from the object API. The arrays stay and start empty. A schema with such a default then does not compile |
+| `SOFAB_DISABLE_OBJECT_DEFAULTS` | CMake option | off | Drop all default values from the object API. Every field starts at 0, `false` or empty. A schema with another default then does not compile, nor does a union without an option 0 or with another `default_id` |
 | `SOFAB_DISABLE_OBJECT_API` | CMake option | off | Exclude the descriptor-driven object API (`object.c`) and leave the bare stream corelib |
 
 > **A build without a wire type rejects every message that contains it, even in a field you do
@@ -447,6 +448,7 @@ add up.
 | `SOFAB_DISABLE_FIXLEN_SUPPORT` | 3012&nbsp;B | −774&nbsp;B |
 | `SOFAB_DISABLE_OBJECT_SEQ_ARRAY_SUPPORT` | 3484&nbsp;B | −302&nbsp;B |
 | `SOFAB_DISABLE_INT64_SUPPORT` | 3484&nbsp;B | −302&nbsp;B |
+| `SOFAB_DISABLE_OBJECT_DEFAULTS` | 3572&nbsp;B | −214&nbsp;B |
 | `SOFAB_DISABLE_LAZY_SEQ_SUPPORT` | 3614&nbsp;B | −172&nbsp;B |
 | `SOFAB_DISABLE_FP64_SUPPORT` | 3706&nbsp;B | −80&nbsp;B |
 | `SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS` | 3712&nbsp;B | −74&nbsp;B |

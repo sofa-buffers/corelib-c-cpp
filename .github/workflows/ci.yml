@@ -695,6 +695,15 @@ jobs:
           $RUN ./build/no-seq-defaults/test/c/sofab_vectortest
           $RUN ./build/no-seq-defaults/test/c/sofabtest
 
+      # Every default value compiled out. The unit suite describes defaults and does not
+      # compile here by design; sofabtest_no_defaults, part of every full build, covers
+      # the switch. This adds the option itself and the vectors.
+      - name: no-object-defaults
+        run: |
+          cmake -S . -B build/no-defaults $CM_ARGS -DSOFAB_DISABLE_OBJECT_DEFAULTS=ON
+          cmake --build build/no-defaults --target sofab_vectortest --parallel $(nproc)
+          $RUN ./build/no-defaults/test/c/sofab_vectortest
+
       # The hold-back window is a documented, tunable bound (SOFAB_LAZY_SEQ_DEPTH,
       # CORELIB_PLAN §6), so a build that moves it must still pass the suite: the
       # bound costs canonicity past its depth, never validity.

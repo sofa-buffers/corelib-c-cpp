@@ -106,6 +106,13 @@ if(SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS)
     target_compile_definitions(sofabuffers PUBLIC SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS)
 endif()
 
+# Every default value, of scalar fields and unions too. PUBLIC for the same reason.
+option(SOFAB_DISABLE_OBJECT_DEFAULTS
+    "Exclude default values from the object API: every field starts at zero or empty" OFF)
+if(SOFAB_DISABLE_OBJECT_DEFAULTS)
+    target_compile_definitions(sofabuffers PUBLIC SOFAB_DISABLE_OBJECT_DEFAULTS)
+endif()
+
 # The object descriptor width profile is configured the same way, and for the
 # same reason applied PUBLIC: SOFAB_OBJECT_DESCR_PROFILE selects the integer
 # widths of sofab_object_descr_field_t in the *public* header, so the library and

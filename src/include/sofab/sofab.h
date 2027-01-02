@@ -336,6 +336,17 @@ typedef int32_t sofab_signed_t;
 // #define SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS
 
 /*!
+ * @brief Disable default values in the object API.
+ *
+ * For a schema without any @c default: every field starts at 0, @c false or empty,
+ * and is omitted at that value. A descriptor with a default image fails to compile.
+ * That includes a union whose `default_id` is not 0, also when the schema names none
+ * and its lowest option id is not 0. Implies
+ * @c SOFAB_DISABLE_OBJECT_SEQ_ARRAY_DEFAULTS.
+ */
+// #define SOFAB_DISABLE_OBJECT_DEFAULTS
+
+/*!
  * @brief Strict UTF-8 validation of @c string fields (default OFF — opt-in).
  *
  * A @c string payload is UTF-8 (MESSAGE_SPEC §8); @c blob is the type for
